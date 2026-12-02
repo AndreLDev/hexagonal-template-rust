@@ -1,0 +1,12 @@
+[package]
+name = "kernel"
+description = "Shared Kernel: tipos comuns a todos os bounded contexts. Zero infraestrutura."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+serde.workspace = true

@@ -1,0 +1,15 @@
+[package]
+name = "users-http"
+description = "Adapter primário HTTP (axum) do contexto Usuários: só traduz HTTP <-> casos de uso."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+kernel.workspace = true
+users-domain.workspace = true
+users-application.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true

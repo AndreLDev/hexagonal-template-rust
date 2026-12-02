@@ -1,0 +1,10 @@
+[package]
+name = "data-migrator"
+description = "Copia todos os dados de um banco para outro e verifica (contagem + checksum)."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+users-infra = { workspace = true, features = ["sqlite", "postgres"] }
+tokio.workspace = true

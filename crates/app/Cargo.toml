@@ -1,0 +1,24 @@
+[package]
+name = "app"
+description = "Composition root: o ÚNICO crate que conhece todos os lados."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# O banco é escolhido na compilação (custo/tamanho do binário) E na execução (DATABASE_URL).
+#   cargo run -p app                                         -> SQLite
+#   cargo run -p app --no-default-features --features postgres
+[features]
+default = ["sqlite"]
+sqlite = ["users-infra/sqlite"]
+postgres = ["users-infra/postgres"]
+
+[dependencies]
+kernel.workspace = true
+users-application.workspace = true
+users-infra.workspace = true
+users-http.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

@@ -1,0 +1,16 @@
+[package]
+name = "users-application"
+description = "Casos de uso de Usuários + PORTS (traits). Sem dependência de banco ou HTTP."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+kernel.workspace = true
+users-domain.workspace = true
+async-trait.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true

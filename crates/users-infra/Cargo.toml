@@ -1,0 +1,36 @@
+[package]
+name = "users-infra"
+description = "Adapters secundários de Usuários: memória, Postgres, SQLite, hash de senha, e-mail."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+# Escolha por custo (ADR-12): o binário só leva os drivers habilitados.
+#   cargo build --no-default-features --features postgres
+[features]
+default = ["sqlite"]
+sqlite = ["sqlx/sqlite"]
+postgres = ["sqlx/postgres"]
+
+[dependencies]
+kernel.workspace = true
+users-domain.workspace = true
+users-application.workspace = true
+async-trait.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+pbkdf2.workspace = true
+base64.workspace = true
+rand.workspace = true
+sqlx.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+
+[[test]]
+name = "contract"
+required-features = ["sqlite", "postgres"]
