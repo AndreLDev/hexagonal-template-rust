@@ -19,7 +19,9 @@ fn dependencies_of(krate: &str) -> String {
 }
 
 fn declares(deps: &str, name: &str) -> bool {
-    deps.lines().any(|line| line.trim_start().starts_with(&format!("{name} ")) || line.trim_start().starts_with(&format!("{name}.")))
+    deps.lines().any(|line| {
+        line.trim_start().starts_with(&format!("{name} ")) || line.trim_start().starts_with(&format!("{name}."))
+    })
 }
 
 #[test]

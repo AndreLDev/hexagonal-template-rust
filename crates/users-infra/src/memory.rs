@@ -63,7 +63,8 @@ impl UserRepository for MemoryStore {
 
         let mut tokens = match db.users.get(&incoming.id.0) {
             None if incoming.version == 0 => {
-                let duplicate = db.users.values().any(|u| u.tenant_id == incoming.tenant_id && u.email == incoming.email);
+                let duplicate =
+                    db.users.values().any(|u| u.tenant_id == incoming.tenant_id && u.email == incoming.email);
                 if duplicate {
                     return Err(RepoError::Duplicate);
                 }
@@ -148,9 +149,10 @@ impl UserQueries for MemoryStore {
             .filter(|u| u.tenant_id == tenant)
             .filter(|u| filter.status.is_none_or(|s| u.status == s))
             .filter(|u| {
-                filter.search.as_deref().is_none_or(|term| {
-                    u.name.to_lowercase().contains(term) || u.email.as_str().contains(term)
-                })
+                filter
+                    .search
+                    .as_deref()
+                    .is_none_or(|term| u.name.to_lowercase().contains(term) || u.email.as_str().contains(term))
             })
             .collect();
         matches.sort_by(|a, b| (&a.name, a.email.as_str()).cmp(&(&b.name, b.email.as_str())));

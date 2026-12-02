@@ -57,7 +57,9 @@ impl<S: Send + Sync> FromRequestParts<S> for Tenant {
             .and_then(|v| Uuid::parse_str(v).ok())
             .filter(|id| !id.is_nil())
             .map(|id| Tenant(TenantId(id)))
-            .ok_or_else(|| ApiError(AppError::validation("tenant.missing", "Cabeçalho X-Tenant-Id ausente ou inválido.")))
+            .ok_or_else(|| {
+                ApiError(AppError::validation("tenant.missing", "Cabeçalho X-Tenant-Id ausente ou inválido."))
+            })
     }
 }
 
@@ -87,17 +89,29 @@ type ApiResult<T> = Result<T, ApiError>;
 
 // ---------- Auth ----------
 
-async fn register(State(s): State<AppState>, Tenant(t): Tenant, Json(cmd): Json<Commands::RegisterUser>) -> ApiResult<impl IntoResponse> {
+async fn register(
+    State(s): State<AppState>,
+    Tenant(t): Tenant,
+    Json(cmd): Json<Commands::RegisterUser>,
+) -> ApiResult<impl IntoResponse> {
     let id = s.register(t, cmd).await?;
     Ok((StatusCode::CREATED, [("location", format!("/api/users/{id}"))], Json(json!({ "id": id }))))
 }
 
-async fn verify_email(State(s): State<AppState>, Tenant(t): Tenant, Json(cmd): Json<Commands::VerifyEmail>) -> ApiResult<StatusCode> {
+async fn verify_email(
+    State(s): State<AppState>,
+    Tenant(t): Tenant,
+    Json(cmd): Json<Commands::VerifyEmail>,
+) -> ApiResult<StatusCode> {
     s.verify_email(t, cmd).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn login(State(s): State<AppState>, Tenant(t): Tenant, Json(cmd): Json<Commands::Login>) -> ApiResult<impl IntoResponse> {
+async fn login(
+    State(s): State<AppState>,
+    Tenant(t): Tenant,
+    Json(cmd): Json<Commands::Login>,
+) -> ApiResult<impl IntoResponse> {
     let user_id = s.login(t, cmd).await?;
     Ok(Json(json!({ "userId": user_id })))
 }
@@ -108,12 +122,20 @@ struct ForgotPassword {
 }
 
 /// Sempre 202: não revela se o e-mail existe.
-async fn forgot_password(State(s): State<AppState>, Tenant(t): Tenant, Json(body): Json<ForgotPassword>) -> ApiResult<StatusCode> {
+async fn forgot_password(
+    State(s): State<AppState>,
+    Tenant(t): Tenant,
+    Json(body): Json<ForgotPassword>,
+) -> ApiResult<StatusCode> {
     s.request_password_reset(t, &body.email).await?;
     Ok(StatusCode::ACCEPTED)
 }
 
-async fn reset_password(State(s): State<AppState>, Tenant(t): Tenant, Json(cmd): Json<Commands::ResetPassword>) -> ApiResult<StatusCode> {
+async fn reset_password(
+    State(s): State<AppState>,
+    Tenant(t): Tenant,
+    Json(cmd): Json<Commands::ResetPassword>,
+) -> ApiResult<StatusCode> {
     s.reset_password(t, cmd).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -129,12 +151,19 @@ struct ListParams {
     status: Option<String>,
 }
 
-async fn list_users(State(s): State<AppState>, Tenant(t): Tenant, Query(p): Query<ListParams>) -> ApiResult<impl IntoResponse> {
+async fn list_users(
+    State(s): State<AppState>,
+    Tenant(t): Tenant,
+    Query(p): Query<ListParams>,
+) -> ApiResult<impl IntoResponse> {
     let status = match p.status.as_deref() {
         None => None,
-        Some(raw) => Some(UserStatus::parse(raw).ok_or_else(|| AppError::validation("user.status_invalid", "Status inválido."))?),
+        Some(raw) => Some(
+            UserStatus::parse(raw).ok_or_else(|| AppError::validation("user.status_invalid", "Status inválido."))?,
+        ),
     };
-    let filter = UserListFilter { page: p.page.unwrap_or(1), page_size: p.page_size.unwrap_or(20), search: p.search, status };
+    let filter =
+        UserListFilter { page: p.page.unwrap_or(1), page_size: p.page_size.unwrap_or(20), search: p.search, status };
     Ok(Json(s.list_users(t, filter).await?))
 }
 
@@ -147,7 +176,12 @@ struct Rename {
     name: String,
 }
 
-async fn rename(State(s): State<AppState>, Tenant(t): Tenant, Path(id): Path<Uuid>, Json(body): Json<Rename>) -> ApiResult<StatusCode> {
+async fn rename(
+    State(s): State<AppState>,
+    Tenant(t): Tenant,
+    Path(id): Path<Uuid>,
+    Json(body): Json<Rename>,
+) -> ApiResult<StatusCode> {
     s.rename(t, id, &body.name).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -172,12 +206,20 @@ async fn reactivate(State(s): State<AppState>, Tenant(t): Tenant, Path(id): Path
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn assign_role(State(s): State<AppState>, Tenant(t): Tenant, Path((id, role_id)): Path<(Uuid, Uuid)>) -> ApiResult<StatusCode> {
+async fn assign_role(
+    State(s): State<AppState>,
+    Tenant(t): Tenant,
+    Path((id, role_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
     s.assign_role(t, id, role_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn revoke_role(State(s): State<AppState>, Tenant(t): Tenant, Path((id, role_id)): Path<(Uuid, Uuid)>) -> ApiResult<StatusCode> {
+async fn revoke_role(
+    State(s): State<AppState>,
+    Tenant(t): Tenant,
+    Path((id, role_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
     s.revoke_role(t, id, role_id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -188,7 +230,11 @@ async fn list_roles(State(s): State<AppState>, Tenant(t): Tenant) -> ApiResult<i
     Ok(Json(s.list_roles(t).await?))
 }
 
-async fn create_role(State(s): State<AppState>, Tenant(t): Tenant, Json(cmd): Json<Commands::CreateRole>) -> ApiResult<impl IntoResponse> {
+async fn create_role(
+    State(s): State<AppState>,
+    Tenant(t): Tenant,
+    Json(cmd): Json<Commands::CreateRole>,
+) -> ApiResult<impl IntoResponse> {
     let id = s.create_role(t, cmd).await?;
     Ok((StatusCode::CREATED, Json(json!({ "id": id }))))
 }

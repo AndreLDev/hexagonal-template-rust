@@ -318,7 +318,8 @@ async fn listagem_pagina_e_busca(store: Arc<dyn Store>) {
         app.svc.register(tenant_a(), App::register_cmd(&email, name)).await.unwrap();
     }
 
-    let page2 = app.svc.list_users(tenant_a(), UserListFilter { page: 2, page_size: 2, ..Default::default() }).await.unwrap();
+    let page2 =
+        app.svc.list_users(tenant_a(), UserListFilter { page: 2, page_size: 2, ..Default::default() }).await.unwrap();
     assert_eq!(page2.total, 5);
     assert_eq!(page2.items.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["Carlos", "Mariana"]);
 
@@ -342,7 +343,14 @@ async fn dados_migram_de_sqlite_sem_perdas(target: Arc<dyn Store>) {
     // Origem: SQLite com 2 tenants, usuários em vários estados, papéis, tokens, outbox e inbox.
     let source = App::new(sqlite().await).await;
     for tenant in [tenant_a(), tenant_b()] {
-        let role = source.svc.create_role(tenant, Commands::CreateRole { name: "admin".into(), description: Some("Administração".into()) }).await.unwrap();
+        let role = source
+            .svc
+            .create_role(
+                tenant,
+                Commands::CreateRole { name: "admin".into(), description: Some("Administração".into()) },
+            )
+            .await
+            .unwrap();
         for i in 0..3 {
             let id = source.active_user(tenant, &format!("user{i}@exemplo.com"), &format!("Usuário {i} ção/ü")).await;
             source.svc.assign_role(tenant, id, role).await.unwrap();

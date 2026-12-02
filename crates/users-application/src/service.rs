@@ -171,7 +171,8 @@ impl UsersService {
     }
 
     pub async fn create_role(&self, tenant: TenantId, cmd: CreateRole) -> AppResult<Uuid> {
-        let mut role = Role::create(RoleId(self.ids.new_id()), tenant, &cmd.name, cmd.description.as_deref(), self.clock.now())?;
+        let mut role =
+            Role::create(RoleId(self.ids.new_id()), tenant, &cmd.name, cmd.description.as_deref(), self.clock.now())?;
         if self.roles.name_exists(tenant, role.name()).await? {
             return Err(errors::role_name_in_use());
         }

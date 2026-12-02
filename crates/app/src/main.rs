@@ -39,7 +39,11 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let dispatcher = OutboxDispatcher::new(
         store.clone(),
-        vec![Arc::new(EmailNotifications { email: Arc::new(LoggingEmailSender), inbox: store.clone(), clock: clock.clone() })],
+        vec![Arc::new(EmailNotifications {
+            email: Arc::new(LoggingEmailSender),
+            inbox: store.clone(),
+            clock: clock.clone(),
+        })],
         clock,
     );
     tokio::spawn(async move {
@@ -56,7 +60,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let listener = tokio::net::TcpListener::bind(format!("0.0.0.0:{port}")).await?;
     tracing::info!(addr = %listener.local_addr()?, "servidor no ar");
     axum::serve(listener, users_http::router(service))
-        .with_graceful_shutdown(async { tokio::signal::ctrl_c().await.ok(); })
+        .with_graceful_shutdown(async {
+            tokio::signal::ctrl_c().await.ok();
+        })
         .await?;
     Ok(())
 }

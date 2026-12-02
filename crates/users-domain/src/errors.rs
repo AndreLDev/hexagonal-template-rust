@@ -83,10 +83,7 @@ pub fn role_name_required() -> AppError {
     AppError::validation("role.name_required", "Nome do papel é obrigatório.")
 }
 pub fn role_name_invalid() -> AppError {
-    AppError::validation(
-        "role.name_invalid",
-        "Nome do papel deve ter até 50 caracteres: letras, números, '-' ou '_'.",
-    )
+    AppError::validation("role.name_invalid", "Nome do papel deve ter até 50 caracteres: letras, números, '-' ou '_'.")
 }
 pub fn role_name_in_use() -> AppError {
     AppError::conflict("role.name_in_use", "Já existe um papel com este nome.")

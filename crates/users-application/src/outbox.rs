@@ -7,9 +7,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use kernel::{AppError, AppResult, Clock};
 
-use crate::events::{
-    PASSWORD_RESET_REQUESTED_V1, PasswordResetRequestedV1, USER_REGISTERED_V1, UserRegisteredV1,
-};
+use crate::events::{PASSWORD_RESET_REQUESTED_V1, PasswordResetRequestedV1, USER_REGISTERED_V1, UserRegisteredV1};
 use crate::ports::{EmailMessage, EmailSender, Inbox, OutboxMessage, OutboxStore};
 
 pub const MAX_ATTEMPTS: i32 = 10;
@@ -29,7 +27,11 @@ pub struct OutboxDispatcher {
 }
 
 impl OutboxDispatcher {
-    pub fn new(outbox: Arc<dyn OutboxStore>, handlers: Vec<Arc<dyn IntegrationHandler>>, clock: Arc<dyn Clock>) -> Self {
+    pub fn new(
+        outbox: Arc<dyn OutboxStore>,
+        handlers: Vec<Arc<dyn IntegrationHandler>>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         Self { outbox, handlers, clock }
     }
 
@@ -92,7 +94,10 @@ impl IntegrationHandler for EmailNotifications {
                 EmailMessage {
                     to: e.email,
                     subject: "Redefinição de senha".into(),
-                    body: format!("Use o código a seguir para redefinir sua senha (válido por 1 hora): {}", e.reset_token),
+                    body: format!(
+                        "Use o código a seguir para redefinir sua senha (válido por 1 hora): {}",
+                        e.reset_token
+                    ),
                 }
             }
             _ => return Ok(()),

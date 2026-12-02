@@ -178,7 +178,13 @@ impl User {
             },
             events: Vec::new(),
         };
-        user.issue_token(token_id, TokenPurpose::EmailVerification, verification_token, Duration::hours(VERIFICATION_TOKEN_HOURS), now);
+        user.issue_token(
+            token_id,
+            TokenPurpose::EmailVerification,
+            verification_token,
+            Duration::hours(VERIFICATION_TOKEN_HOURS),
+            now,
+        );
         let event = UserEvent::Registered {
             email: user.state.email.as_str().to_string(),
             name: user.state.name.clone(),
@@ -346,11 +352,8 @@ impl User {
             return Err(errors::invalid_transition(self.state.status, "reativar"));
         }
         // Volta para o estado anterior: verificado ou pendente de verificação.
-        self.state.status = if self.state.email_verified_at.is_some() {
-            UserStatus::Active
-        } else {
-            UserStatus::PendingVerification
-        };
+        self.state.status =
+            if self.state.email_verified_at.is_some() { UserStatus::Active } else { UserStatus::PendingVerification };
         self.state.deactivated_at = None;
         self.raise(UserEvent::Reactivated, now);
         Ok(())
@@ -499,10 +502,7 @@ mod tests {
         }
         assert!(user.is_locked(now()));
         assert!(user.pending_events().any(|e| matches!(e, UserEvent::LockedOut { .. })));
-        assert_eq!(
-            user.register_login_attempt(true, now() + Duration::minutes(14)).unwrap_err().code,
-            "user.locked"
-        );
+        assert_eq!(user.register_login_attempt(true, now() + Duration::minutes(14)).unwrap_err().code, "user.locked");
         assert!(user.register_login_attempt(true, now() + Duration::minutes(16)).is_ok());
     }
 

@@ -30,10 +30,8 @@ impl Email {
         }
         let Some(at) = value.find('@') else { return Err(errors::email_invalid()) };
         let domain = &value[at + 1..];
-        let valid = at > 0
-            && !domain.contains('@')
-            && domain.find('.').is_some_and(|dot| dot > 0)
-            && !domain.ends_with('.');
+        let valid =
+            at > 0 && !domain.contains('@') && domain.find('.').is_some_and(|dot| dot > 0) && !domain.ends_with('.');
         if valid { Ok(Self(value)) } else { Err(errors::email_invalid()) }
     }
 

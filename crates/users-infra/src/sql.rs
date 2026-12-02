@@ -23,8 +23,7 @@ fn corrupt(what: &str, value: &str) -> RepoError {
 const USER_COLUMNS: &str = "id, tenant_id, email, name, password_hash, status, created_at, email_verified_at, \
      last_login_at, failed_login_attempts, locked_until, deactivated_at, version";
 
-const OUTBOX_COLUMNS: &str =
-    "id, tenant_id, event_type, payload, occurred_at, processed_at, attempts, last_error";
+const OUTBOX_COLUMNS: &str = "id, tenant_id, event_type, payload, occurred_at, processed_at, attempts, last_error";
 
 macro_rules! sql_store {
     ($store:ident, $db:ty, $pool:ty, $row:ty, $migrations:literal) => {
