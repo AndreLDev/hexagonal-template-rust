@@ -1,112 +1,115 @@
-# Arquitetura de referência — Hexagonal / Explicit Architecture
+# Reference Architecture — Hexagonal / Explicit Architecture
 
-Este documento é compartilhado pelos **dois templates equivalentes** (C# e Rust, repositórios separados), com as mesmas
-decisões, o mesmo domínio de exemplo (**Usuários**), o mesmo schema de banco e a mesma API HTTP.
-Base conceitual: *Explicit Architecture* (Herberto Graça) — DDD + Hexagonal (Ports & Adapters)
-+ Onion + Clean + CQRS — e as boas ideias do [pharos-rs](https://github.com/lisboaigor/pharos-rs)
-(suíte de contrato, outbox/inbox, erros classificados, concorrência otimista).
+**English** | [Português](ARCHITECTURE.pt-BR.md)
+
+This document is shared by the **two equivalent templates** (C# and Rust, separate repositories), which
+have the same decisions, the same example domain (**Users**), the same database schema and the same HTTP API.
+Conceptual basis: *Explicit Architecture* (Herberto Graça) — DDD + Hexagonal (Ports & Adapters)
++ Onion + Clean + CQRS — plus the good ideas from [pharos-rs](https://github.com/lisboaigor/pharos-rs)
+(contract test suite, outbox/inbox, classified errors, optimistic concurrency).
 
 ```
-                 ┌──────────────── Adapters primários (driving) ───────────────┐
-                 │   HTTP API          Consumidor do outbox           CLI       │
+                 ┌────────────────── Primary (driving) adapters ───────────────┐
+                 │   HTTP API          Outbox consumer                CLI       │
                  └───────┬──────────────────────┬──────────────────────┬───────┘
                          ▼                      ▼                      ▼
-        ┌──────────────────────── Núcleo da aplicação ─────────────────────────┐
-        │  Application: casos de uso (commands / queries)  +  PORTS            │
+        ┌──────────────────────────── Application core ────────────────────────┐
+        │  Application: use cases (commands / queries)  +  PORTS               │
         │  ┌────────────────────────────────────────────────────────────────┐  │
-        │  │ Domain: User, Role, Email, política de senha, tokens, eventos   │  │
+        │  │ Domain: User, Role, Email, password policy, tokens, events      │  │
         │  └────────────────────────────────────────────────────────────────┘  │
         └───────┬──────────────────────┬──────────────────────┬────────────────┘
                 ▼                      ▼                      ▼
-        ┌───────────────────── Adapters secundários (driven) ──────────────────┐
-        │ Postgres · SQL Server · SQLite · Memória   Hash de senha   E-mail     │
-        │ Outbox/Inbox                                Relógio · IDs · Tokens    │
+        ┌──────────────────── Secondary (driven) adapters ─────────────────────┐
+        │ Postgres · SQL Server · SQLite · In-memory   Password hash   Email    │
+        │ Outbox/Inbox                                 Clock · IDs · Tokens     │
         └──────────────────────────────────────────────────────────────────────┘
-   Composition root (Template.Api / crate app) é o ÚNICO lugar que conhece todos os lados.
+   The composition root (Template.Api / app crate) is the ONLY place that knows every side.
 ```
 
-## Regra de dependência
+## Dependency rule
 
-`Domain ← Application ← Adapters ← Composition root`. Setas sempre para dentro.
-O domínio não conhece banco, HTTP, serialização, ORM nem algoritmo de hash.
-A regra é **garantida pelo compilador** (um projeto/crate por camada) e por **testes de arquitetura**.
+`Domain ← Application ← Adapters ← Composition root`. Arrows always point inward.
+The domain knows nothing about databases, HTTP, serialization, ORMs or hashing algorithms.
+The rule is **enforced by the compiler** (one project/crate per layer) and by **architecture tests**.
 
-## O domínio de exemplo: Usuários
+## The example domain: Users
 
-| Elemento | Tipo DDD | Regras |
+| Element | DDD type | Rules |
 |---|---|---|
-| `User` | Agregado | Cadastro pendente → verificação de e-mail → ativo. Login com **bloqueio de 15 min após 5 falhas**. Troca de senha exige a atual e uma nova diferente. Reset por código de uso único (1 h) que invalida pedidos anteriores e desbloqueia. Desativar/reativar (volta ao estado anterior). |
-| `Role` | Agregado | Nome normalizado (minúsculas, `a-z0-9-_`), único por tenant. |
-| `UserRole` | Entidade filha de `User` | Papel não pode ser atribuído duas vezes nem vir de outro tenant. |
-| `UserToken` | Entidade filha de `User` | Guardado como **SHA-256** (nunca em claro); expira; uso único. |
-| `Email` | Value object | Normalizado (trim + minúsculas), validado, único por tenant. |
-| `PasswordPolicy` | Regra de domínio | ≥ 8 caracteres, maiúscula, minúscula e número. |
-| `PasswordHash` | Value object | Produzido pelo port `PasswordHasher` (PBKDF2-SHA256, 600k iterações, **mesmo formato nos dois templates**). |
+| `User` | Aggregate | Pending sign-up → email verification → active. Login with a **15-minute lockout after 5 failures**. Changing the password requires the current one and a different new one. Reset through a single-use code (1 h) that invalidates earlier requests and unlocks the account. Deactivate/reactivate (returns to the previous state). |
+| `Role` | Aggregate | Normalized name (lowercase, `a-z0-9-_`), unique per tenant. |
+| `UserRole` | Child entity of `User` | A role cannot be assigned twice or come from another tenant. |
+| `UserToken` | Child entity of `User` | Stored as **SHA-256** (never in clear text); expires; single use. |
+| `Email` | Value object | Normalized (trim + lowercase), validated, unique per tenant. |
+| `PasswordPolicy` | Domain rule | ≥ 8 characters, an uppercase letter, a lowercase letter and a digit. |
+| `PasswordHash` | Value object | Produced by the `PasswordHasher` port (PBKDF2-SHA256, 600k iterations, **same format in both templates**). |
 
-Regras de segurança na aplicação: login e "esqueci a senha" **não revelam se o e-mail existe**
-(mesma mensagem, mesmo tempo de resposta); bloqueado não confere senha; tentativas falhas são gravadas.
+Security rules in the application layer: login and "forgot password" **never reveal whether the email
+exists** (same message, same response time); a locked account does not check the password; failed
+attempts are persisted.
 
-Fluxo assíncrono: `UserRegistered` / `PasswordResetRequested` (eventos de domínio) → evento de
-integração gravado no **outbox na mesma transação** → despachante entrega ao handler de e-mail,
-**idempotente via inbox**.
+Asynchronous flow: `UserRegistered` / `PasswordResetRequested` (domain events) → integration event
+written to the **outbox in the same transaction** → the dispatcher delivers it to the email handler,
+**idempotent through the inbox**.
 
-## Decisões (ADRs resumidos)
+## Decisions (summarized ADRs)
 
-| # | Decisão | C# | Rust |
+| # | Decision | C# | Rust |
 |---|---------|----|------|
-| 01 | **Monólito modular**: cada bounded context é um módulo com `Domain`, `Application`, `Infrastructure`, `IntegrationEvents`. Contextos só se falam por eventos de integração. | `src/Modules/Users` + `IModule` | `crates/users-*` |
-| 02 | **Shared Kernel mínimo**: IDs, `TenantId`, `Result/Error`, base de agregado. | `Template.SharedKernel` | `kernel` |
-| 03 | **CQRS**: commands passam pelo agregado via repositório; queries usam **port de leitura próprio** que devolve DTOs. | `IUserQueries` | `UserQueries` |
-| 04 | **Dispatcher próprio**, sem MediatR/AutoMapper (licença comercial desde 2025). Mapeamento manual. | `IDispatcher` | `UsersService` |
-| 05 | **Ports explícitos** para tudo que é externo: repositórios, queries, unit of work, outbox, inbox, hash de senha, gerador de tokens, e-mail, relógio, IDs. | `Application.Abstractions` + `Users.Application/Ports.cs` | `users-application/src/ports.rs` + `kernel` |
-| 06 | **Persistência agnóstica**: IDs **UUID v7 gerados pela aplicação**; datas em UTC truncadas em **µs**; enums como texto; sem lógica no banco; concorrência por coluna `version`; recurso específico de banco (códigos de erro de unicidade, tipos) só dentro do adapter. | EF Core, mapeamento Fluent no adapter, 1 adapter → 3 provedores | `sqlx`, SQL portável escrito uma vez (macro) para Postgres e SQLite + adapter em memória |
-| 07 | **Migrations por provedor**. | `src/Migrations/Template.Migrations.{Sqlite,Postgres,SqlServer}` | `users-infra/migrations/{sqlite,postgres}` |
-| 08 | **Migração de dados sem perda**: copia origem → destino vazio e verifica **contagem + checksum de multiconjunto** por tabela (independe da ordem). | `tools/Template.DataMigrator` | `tools/data-migrator` (formato canônico `Snapshot`) |
-| 09 | **Outbox transacional + Inbox idempotente**. | `OutboxMessage`/`InboxMessage` + `EfUnitOfWork` | `UserRepository::save(user, outbox)` + `Inbox` |
-| 10 | **Multi-tenant desde o início**. | `ITenantContext` + filtro global do EF | `TenantId` explícito em todo port |
-| 11 | **Erros classificados** (Validation, NotFound, Conflict, Internal); erro de driver nunca vaza. | `Result<T>` + ProblemDetails | `AppError` + Problem Details |
-| 12 | **Escolha por custo**: banco por configuração (C#) e por feature de compilação + URL (Rust — o binário só leva o driver usado). | `Database:Provider` | `--features postgres` + `DATABASE_URL` |
-| 13 | **Testes em 4 níveis**: domínio puro; aplicação real sobre cada banco (**suíte de contrato**: os mesmos testes rodam em todos os provedores); arquitetura; migração entre bancos. | xUnit v3 + NetArchTest + Testcontainers | `cargo test` + suíte genérica por macro |
+| 01 | **Modular monolith**: each bounded context is a module with `Domain`, `Application`, `Infrastructure`, `IntegrationEvents`. Contexts only talk through integration events. | `src/Modules/Users` + `IModule` | `crates/users-*` |
+| 02 | **Minimal Shared Kernel**: IDs, `TenantId`, `Result/Error`, aggregate base. | `Template.SharedKernel` | `kernel` |
+| 03 | **CQRS**: commands go through the aggregate via a repository; queries use a **dedicated read port** that returns DTOs. | `IUserQueries` | `UserQueries` |
+| 04 | **In-house dispatcher**, no MediatR/AutoMapper (commercial license since 2025). Manual mapping. | `IDispatcher` | `UsersService` |
+| 05 | **Explicit ports** for everything external: repositories, queries, unit of work, outbox, inbox, password hashing, token generator, email, clock, IDs. | `Application.Abstractions` + `Users.Application/Ports.cs` | `users-application/src/ports.rs` + `kernel` |
+| 06 | **Database-agnostic persistence**: **UUID v7 IDs generated by the application**; UTC timestamps truncated to **µs**; enums as text; no logic in the database; concurrency through a `version` column; database-specific features (unique-violation error codes, types) only inside the adapter. | EF Core, Fluent mapping in the adapter, 1 adapter → 3 providers | `sqlx`, portable SQL written once (macro) for Postgres and SQLite + in-memory adapter |
+| 07 | **Migrations per provider**. | `src/Migrations/Template.Migrations.{Sqlite,Postgres,SqlServer}` | `users-infra/migrations/{sqlite,postgres}` |
+| 08 | **Lossless data migration**: copies source → empty target and verifies **row count + multiset checksum** per table (order-independent). | `tools/Template.DataMigrator` | `tools/data-migrator` (canonical `Snapshot` format) |
+| 09 | **Transactional outbox + idempotent inbox**. | `OutboxMessage`/`InboxMessage` + `EfUnitOfWork` | `UserRepository::save(user, outbox)` + `Inbox` |
+| 10 | **Multi-tenant from day one**. | `ITenantContext` + EF global query filter | `TenantId` passed explicitly to every port |
+| 11 | **Classified errors** (Validation, NotFound, Conflict, Internal); driver errors never leak. | `Result<T>` + ProblemDetails | `AppError` + Problem Details |
+| 12 | **Cost-driven choice**: database chosen by configuration (C#) and by compile-time feature + URL (Rust — the binary only ships the driver in use). | `Database:Provider` | `--features postgres` + `DATABASE_URL` |
+| 13 | **Four levels of tests**: pure domain; the real application on each database (**contract suite**: the same tests run against every provider); architecture; migration between databases. | xUnit v3 + NetArchTest + Testcontainers | `cargo test` + generic suite via macro |
 
-## Por que EF Core no C# (e como ele não fura a arquitetura)
+## Why EF Core in C# (and how it does not break the architecture)
 
-EF Core resolve Unit of Work, change tracking, concorrência otimista, migrations e **três provedores
-com o mesmo mapeamento**. Para não ferir a arquitetura hexagonal:
+EF Core provides Unit of Work, change tracking, optimistic concurrency, migrations and **three providers
+with the same mapping**. To keep the hexagonal architecture intact:
 
-- EF fica **só na Infrastructure** — Domain e Application não o referenciam (teste de arquitetura).
-- Mapeamento 100% via `IEntityTypeConfiguration` (Fluent API); nenhum atributo no domínio.
-- Repositórios continuam sendo **ports**; `DbSet`/`DbContext` nunca chegam à aplicação.
-- Repositórios, queries, hasher e mapeamentos são `internal`: o módulo só expõe `UsersModule`.
-- A `EfUnitOfWork` despacha eventos de domínio, incrementa a versão do agregado **mesmo quando só uma
-  entidade filha mudou** (ex.: papel atribuído) e traduz erro de unicidade de cada driver para
+- EF lives **only in Infrastructure** — Domain and Application do not reference it (architecture test).
+- Mapping is 100% `IEntityTypeConfiguration` (Fluent API); no attributes in the domain.
+- Repositories remain **ports**; `DbSet`/`DbContext` never reach the application layer.
+- Repositories, queries, the hasher and mappings are `internal`: the module only exposes `UsersModule`.
+- `EfUnitOfWork` dispatches domain events, bumps the aggregate version **even when only a child entity
+  changed** (e.g. a role was assigned) and translates each driver's unique-violation error into
   `DuplicateKeyException`.
 
-## Como o Rust resolve a transação sem expor o driver
+## How Rust handles the transaction without exposing the driver
 
-Uma transação = um agregado (regra do DDD). Então o port de escrita recebe o agregado **e** as
-mensagens do outbox: `save(&mut user, outbox)`. O adapter abre a transação, grava usuário, filhos e
-outbox, confere a versão e confirma. A aplicação nunca vê `sqlx::Transaction`.
+One transaction = one aggregate (a DDD rule). So the write port receives the aggregate **and** its
+outbox messages: `save(&mut user, outbox)`. The adapter opens the transaction, writes the user, its
+children and the outbox, checks the version and commits. The application never sees `sqlx::Transaction`.
 
-## Migração de dados entre bancos (ADR-08)
+## Migrating data between databases (ADR-08)
 
-1. Aplicar as migrations do provedor destino (a ferramenta faz isso).
-2. Exigir destino vazio (a ferramenta aborta se não estiver).
-3. Copiar tudo, respeitando a ordem das chaves estrangeiras, ignorando filtros de tenant.
-4. Verificar por tabela: contagem + checksum de multiconjunto.
-5. Só trocar a configuração (cutover) se a verificação passar.
+1. Apply the target provider's migrations (the tool does this).
+2. Require an empty target (the tool aborts otherwise).
+3. Copy everything in foreign-key order, ignoring tenant filters.
+4. Verify per table: row count + multiset checksum.
+5. Only switch the configuration (cutover) if verification passes.
 
-Como IDs são gerados pela aplicação e os tipos são portáveis, a cópia é 1:1 — sem remapear chaves,
-sem perder precisão; as senhas continuam válidas no banco novo (os testes fazem login após migrar).
-Próximo passo para migração **sem parada**: dual-write via outbox → backfill → verificação → cutover.
+Since IDs are generated by the application and types are portable, the copy is 1:1 — no key remapping,
+no precision loss; passwords remain valid on the new database (the tests log in after migrating).
+Next step for **zero-downtime** migration: dual-write through the outbox → backfill → verification → cutover.
 
-## Trade-offs conhecidos
+## Known trade-offs
 
-- **Tokens no outbox**: o código de verificação/reset viaja no payload até o handler de e-mail, então
-  fica gravado no outbox (o usuário guarda só o hash). Expira rápido; em produção, criptografe o payload
-  ou expurgue mensagens processadas.
-- **Outbox com várias instâncias**: o despachante atual assume uma instância. Com várias, use
-  `SELECT ... FOR UPDATE SKIP LOCKED` (Postgres/SQL Server) ou um lock distribuído, dentro do adapter.
-- **Autenticação**: o login devolve o ID do usuário; emitir JWT/cookie é responsabilidade de um adapter
-  na borda (fora do escopo do template).
-- **Um DbContext para o monólito (C#)**: simples; ao extrair um módulo para serviço próprio, ele leva
-  seu mapeamento (tabelas já são prefixadas por módulo: `users_*`, `infra_*`).
+- **Tokens in the outbox**: the verification/reset code travels in the payload to the email handler, so
+  it is stored in the outbox (the user only keeps the hash). It expires quickly; in production, encrypt
+  the payload or purge processed messages.
+- **Outbox with multiple instances**: the current dispatcher assumes a single instance. With several,
+  use `SELECT ... FOR UPDATE SKIP LOCKED` (Postgres/SQL Server) or a distributed lock, inside the adapter.
+- **Authentication**: login returns the user ID; issuing a JWT/cookie is the job of an edge adapter
+  (out of the template's scope).
+- **One DbContext for the monolith (C#)**: simple; when a module is extracted into its own service, it
+  takes its mapping along (tables are already prefixed per module: `users_*`, `infra_*`).

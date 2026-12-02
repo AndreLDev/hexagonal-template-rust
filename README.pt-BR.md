@@ -13,7 +13,7 @@ Banco agnóstico via **sqlx**: **PostgreSQL, SQLite e memória**, com a mesma su
 todos e uma ferramenta de migração de dados entre bancos verificada por checksum. O binário só leva
 os drivers habilitados por feature.
 
-Decisões de arquitetura: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+Decisões de arquitetura: [docs/ARCHITECTURE.pt-BR.md](docs/ARCHITECTURE.pt-BR.md).
 Existe uma implementação equivalente em C#, [hexagonal-template-csharp](https://github.com/AndreLDev/hexagonal-template-csharp), com o mesmo schema, a mesma API e o mesmo formato de hash de senha.
 
 ## Estrutura

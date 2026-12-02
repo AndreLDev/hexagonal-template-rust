@@ -13,7 +13,7 @@ Database-agnostic through **sqlx**: **PostgreSQL, SQLite and in-memory**, all he
 contract test suite, plus a tool that migrates data between databases, verified by checksum.
 The binary only ships the drivers enabled through Cargo features.
 
-Architecture decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (in Portuguese).
+Architecture decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 There is an equivalent C# implementation, [hexagonal-template-csharp](https://github.com/AndreLDev/hexagonal-template-csharp),
 with the same schema, the same API and the same password-hash format.
 
