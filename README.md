@@ -1,5 +1,7 @@
 # Template Rust — Arquitetura Hexagonal
 
+[![CI](https://github.com/AndreLDev/hexagonal-template-rust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AndreLDev/hexagonal-template-rust/actions/workflows/ci.yml)
+
 Template de referência em **Rust (edition 2024)** seguindo Explicit Architecture (DDD + Hexagonal +
 Onion + Clean + CQRS), inspirado no [pharos-rs](https://github.com/lisboaigor/pharos-rs).
 Domínio de exemplo: **Usuários** — cadastro, verificação de e-mail, login com bloqueio por
