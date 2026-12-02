@@ -1,92 +1,95 @@
-# Template Rust — Arquitetura Hexagonal
+# Rust Template — Hexagonal Architecture
+
+**English** | [Português](README.pt-BR.md)
 
 [![CI](https://github.com/AndreLDev/hexagonal-template-rust/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AndreLDev/hexagonal-template-rust/actions/workflows/ci.yml)
 
-Template de referência em **Rust (edition 2024)** seguindo Explicit Architecture (DDD + Hexagonal +
-Onion + Clean + CQRS), inspirado no [pharos-rs](https://github.com/lisboaigor/pharos-rs).
-Domínio de exemplo: **Usuários** — cadastro, verificação de e-mail, login com bloqueio por
-tentativas, troca/reset de senha, papéis e multi-tenant.
+Reference template in **Rust (edition 2024)** following Explicit Architecture (DDD + Hexagonal +
+Onion + Clean + CQRS), inspired by [pharos-rs](https://github.com/lisboaigor/pharos-rs).
+Example domain: **Users** — sign-up, email verification, login with lockout after failed attempts,
+password change/reset, roles and multi-tenancy.
 
-Banco agnóstico via **sqlx**: **PostgreSQL, SQLite e memória**, com a mesma suíte de contrato para
-todos e uma ferramenta de migração de dados entre bancos verificada por checksum. O binário só leva
-os drivers habilitados por feature.
+Database-agnostic through **sqlx**: **PostgreSQL, SQLite and in-memory**, all held to the same
+contract test suite, plus a tool that migrates data between databases, verified by checksum.
+The binary only ships the drivers enabled through Cargo features.
 
-Decisões de arquitetura: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-Existe uma implementação equivalente em C# (mesmo schema, mesma API, mesmo formato de hash de senha).
+Architecture decisions: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) (in Portuguese).
+There is an equivalent C# implementation, [hexagonal-template-csharp](https://github.com/AndreLDev/hexagonal-template-csharp),
+with the same schema, the same API and the same password-hash format.
 
-## Estrutura
+## Structure
 
 ```
-crates/kernel             shared kernel: AppError, TenantId, Clock, IdGenerator (sem I/O)
-crates/users-domain       User, Role, Email, política de senha, tokens (sem I/O, sem async)
-crates/users-application  casos de uso + ports (traits) + outbox
-crates/users-infra        adapters: memória, sqlx (Postgres/SQLite), PBKDF2, e-mail, snapshot
-crates/users-http         adapter HTTP (axum)
+crates/kernel             shared kernel: AppError, TenantId, Clock, IdGenerator (no I/O)
+crates/users-domain       User, Role, Email, password policy, tokens (no I/O, no async)
+crates/users-application  use cases + ports (traits) + outbox
+crates/users-infra        adapters: in-memory, sqlx (Postgres/SQLite), PBKDF2, email, snapshot
+crates/users-http         HTTP adapter (axum)
 crates/app                composition root
-tools/data-migrator       copia dados entre bancos e verifica
+tools/data-migrator       copies data between databases and verifies it
 ```
 
-## Rodando
+## Running
 
 ```powershell
 cargo run -p app
 ```
 
-SQLite por padrão (`sqlite://template.db`). Para Postgres:
+SQLite by default (`sqlite://template.db`). For Postgres:
 
 ```powershell
 $env:DATABASE_URL="postgres://postgres:postgres@localhost/app"; cargo run -p app --no-default-features --features postgres
 ```
 
-Variáveis: `DATABASE_URL` (`memory:`, `sqlite://...`, `postgres://...`), `PORT` (3000), `RUST_LOG`.
+Environment variables: `DATABASE_URL` (`memory:`, `sqlite://...`, `postgres://...`), `PORT` (3000), `RUST_LOG`.
 
-## Testes
+## Tests
 
 ```powershell
 cargo test --workspace --all-features
 ```
 
-A suíte de contrato roda sempre em memória e SQLite. Para incluir o Postgres, defina
-`TEST_POSTGRES_URL` (ex.: `postgres://postgres:postgres@localhost:5432/postgres`); cada teste cria
-seu próprio banco.
+The contract suite always runs against in-memory and SQLite. To include Postgres, set
+`TEST_POSTGRES_URL` (e.g. `postgres://postgres:postgres@localhost:5432/postgres`); each test
+creates its own database.
 
-No Windows sem C++ Build Tools/Windows SDK, compile no Docker:
+On Windows without the C++ Build Tools / Windows SDK, build in Docker:
 
 ```powershell
 docker run --rm -v "${PWD}:/work" -w /work rust:1-slim cargo test --workspace --all-features
 ```
 
-## Migração de dados entre bancos
+## Migrating data between databases
 
 ```powershell
 cargo run -p data-migrator -- copy sqlite://template.db postgres://postgres:postgres@localhost/app
 ```
 
-Exige destino vazio, aplica as migrations, copia e verifica contagem + checksum por tabela.
+Requires an empty target, applies migrations, copies everything and verifies row count + checksum per table.
 
 ## API
 
-Todas as rotas `/api/*` exigem `X-Tenant-Id: <guid>`. Erros seguem Problem Details.
+Every `/api/*` route requires `X-Tenant-Id: <guid>`. Errors follow Problem Details.
 
-| Método | Rota | |
+| Method | Route | |
 |---|---|---|
 | POST | `/api/auth/register` | `{ email, name, password }` → 201 |
 | POST | `/api/auth/verify-email` | `{ email, token }` |
 | POST | `/api/auth/login` | `{ email, password }` → `{ userId }` |
-| POST | `/api/auth/forgot-password` | `{ email }` → sempre 202 |
+| POST | `/api/auth/forgot-password` | `{ email }` → always 202 |
 | POST | `/api/auth/reset-password` | `{ email, token, newPassword }` |
-| GET | `/api/users?page&pageSize&search&status` | lista paginada |
-| GET | `/api/users/{id}` | detalhe com papéis |
+| GET | `/api/users?page&pageSize&search&status` | paged list |
+| GET | `/api/users/{id}` | details with roles |
 | PUT | `/api/users/{id}/name` | `{ name }` |
 | POST | `/api/users/{id}/change-password` | `{ currentPassword, newPassword }` |
 | POST | `/api/users/{id}/deactivate` · `/reactivate` | |
-| POST/DELETE | `/api/users/{id}/roles/{roleId}` | atribuir / revogar papel |
+| POST/DELETE | `/api/users/{id}/roles/{roleId}` | assign / revoke role |
 | GET/POST | `/api/roles` | `{ name, description }` |
 
-## Criando um novo módulo
+## Adding a new module
 
-1. Copie os crates `users-*` como base (`<nome>-domain`, `-application`, `-infra`, `-http`).
-2. Domínio e aplicação **sem** dependência de infraestrutura; ports como traits na aplicação.
-3. Tenant explícito em todo port; gravação de agregado + outbox na mesma transação.
-4. Tabelas prefixadas com o nome do módulo; migrations para cada banco em `migrations/<banco>`.
-5. Inclua o crate nos testes de arquitetura (`crates/app/tests/architecture.rs`) e na suíte de contrato.
+1. Copy the `users-*` crates as a starting point (`<name>-domain`, `-application`, `-infra`, `-http`).
+2. Domain and application **without** infrastructure dependencies; ports are traits in the application layer.
+3. Pass the tenant explicitly to every port; save the aggregate and its outbox messages in one transaction.
+4. Prefix tables with the module name; add migrations for each database under `migrations/<database>`.
+5. Add the crates to the architecture tests (`crates/app/tests/architecture.rs`) and to the contract suite.
