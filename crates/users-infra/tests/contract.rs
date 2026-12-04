@@ -11,10 +11,10 @@ use async_trait::async_trait;
 use chrono::{Duration, TimeZone, Utc};
 use kernel::{Clock, TenantId, Timestamp, truncate_micros};
 use users_application::Commands;
-use users_application::UsersService;
 use users_application::dto::UserListFilter;
 use users_application::outbox::{EmailNotifications, OutboxDispatcher};
 use users_application::ports::{EmailMessage, EmailSender, RepoError, RoleRepository, UserRepository};
+use users_application::{Requester, UsersService};
 use users_domain::{LOCKOUT_MINUTES, MAX_FAILED_LOGINS, Role, RoleId, UserId};
 use users_infra::Store;
 use users_infra::migration;
@@ -125,6 +125,11 @@ impl App {
     }
 }
 
+/// A própria aplicação (pode tudo): para preparar os cenários.
+fn sys() -> Requester {
+    Requester::system()
+}
+
 // ---------- Provedores ----------
 
 async fn memory() -> Arc<dyn Store> {
@@ -140,9 +145,10 @@ async fn sqlite() -> Arc<dyn Store> {
 
 async fn postgres() -> Option<Arc<dyn Store>> {
     let admin_url = std::env::var("TEST_POSTGRES_URL").ok()?;
-    let admin = users_infra::sql::PgStore::connect(&admin_url).await.unwrap();
+    let admin = users_infra::sql::PgStore::connect(&admin_url, users_infra::PoolConfig::default()).await.unwrap();
     let db = format!("t{}", Uuid::now_v7().simple());
-    sqlx::query(&format!("CREATE DATABASE {db}")).execute(admin.pool()).await.unwrap();
+    // Nome gerado aqui (UUID), não vem de fora.
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db}"))).execute(admin.pool()).await.unwrap();
     let base = admin_url.rsplit_once('/').unwrap().0;
     Some(users_infra::open(&format!("{base}/{db}")).await.unwrap())
 }
@@ -181,6 +187,8 @@ contract_suite!(
     listagem_pagina_e_busca,
     entrega_duplicada_nao_reenvia_email,
     dados_migram_de_sqlite_sem_perdas,
+    sessoes_antigas_caem_ao_trocar_senha_e_desativar,
+    so_o_admin_gerencia_usuarios_e_papeis,
 );
 
 // ---------- Testes ----------
@@ -200,7 +208,7 @@ async fn fluxo_completo_cadastro_email_verificacao_login(store: Arc<dyn Store>) 
     app.svc.verify_email(tenant_a(), Commands::VerifyEmail { email: "ana@exemplo.com".into(), token }).await.unwrap();
     assert_eq!(app.svc.login(tenant_a(), App::login_cmd("ANA@exemplo.com", PASSWORD)).await.unwrap(), id);
 
-    let dto = app.svc.get_user(tenant_a(), id).await.unwrap();
+    let dto = app.svc.get_user(&sys(), tenant_a(), id).await.unwrap();
     assert_eq!(dto.email, "ana@exemplo.com");
     assert_eq!(dto.status, "Active");
     assert_eq!(dto.created_at, created);
@@ -217,7 +225,10 @@ async fn email_unico_por_tenant(store: Arc<dyn Store>) {
 
 async fn indice_unico_do_banco_vira_erro_neutro(store: Arc<dyn Store>) {
     let app = App::new(store).await;
-    app.svc.create_role(tenant_a(), Commands::CreateRole { name: "admin".into(), description: None }).await.unwrap();
+    app.svc
+        .create_role(&sys(), tenant_a(), Commands::CreateRole { name: "admin".into(), description: None })
+        .await
+        .unwrap();
 
     // Pula a checagem do caso de uso: quem barra é o armazenamento, com erro neutro.
     let mut dup = Role::create(RoleId(Uuid::now_v7()), tenant_a(), "admin", None, app.clock.now()).unwrap();
@@ -268,20 +279,45 @@ async fn papeis_atribuidos_e_revogados(store: Arc<dyn Store>) {
     let app = App::new(store).await;
     let user = app.active_user(tenant_a(), "dani@exemplo.com", "Dani").await;
     let role = |name: &str| Commands::CreateRole { name: name.into(), description: None };
-    let admin = app.svc.create_role(tenant_a(), role("Admin")).await.unwrap();
-    let finance = app.svc.create_role(tenant_a(), role("financeiro")).await.unwrap();
-    assert_eq!(app.svc.create_role(tenant_a(), role("ADMIN")).await.unwrap_err().code, "role.name_in_use");
+    let admin = app.svc.create_role(&sys(), tenant_a(), role("Admin")).await.unwrap();
+    let finance = app.svc.create_role(&sys(), tenant_a(), role("financeiro")).await.unwrap();
+    assert_eq!(app.svc.create_role(&sys(), tenant_a(), role("ADMIN")).await.unwrap_err().code, "role.name_in_use");
 
-    app.svc.assign_role(tenant_a(), user, admin).await.unwrap();
-    app.svc.assign_role(tenant_a(), user, finance).await.unwrap();
-    let err = app.svc.assign_role(tenant_a(), user, admin).await.unwrap_err();
+    app.svc.assign_role(&sys(), tenant_a(), user, admin).await.unwrap();
+    app.svc.assign_role(&sys(), tenant_a(), user, finance).await.unwrap();
+    let err = app.svc.assign_role(&sys(), tenant_a(), user, admin).await.unwrap_err();
     assert_eq!(err.code, "user.role_already_assigned");
-    assert_eq!(app.svc.get_user(tenant_a(), user).await.unwrap().roles, ["admin", "financeiro"]);
+    assert_eq!(app.svc.get_user(&sys(), tenant_a(), user).await.unwrap().roles, ["admin", "financeiro"]);
 
-    app.svc.revoke_role(tenant_a(), user, admin).await.unwrap();
-    let dto = app.svc.get_user(tenant_a(), user).await.unwrap();
+    app.svc.revoke_role(&sys(), tenant_a(), user, admin).await.unwrap();
+    let dto = app.svc.get_user(&sys(), tenant_a(), user).await.unwrap();
     assert_eq!(dto.roles, ["financeiro"]);
     assert!(dto.version > 1);
+}
+
+async fn sessoes_antigas_caem_ao_trocar_senha_e_desativar(store: Arc<dyn Store>) {
+    let app = App::new(store).await;
+    let user = app.active_user(tenant_a(), "gil@exemplo.com", "Gil").await;
+    let role = app
+        .svc
+        .create_role(&sys(), tenant_a(), Commands::CreateRole { name: "vendas".into(), description: None })
+        .await;
+    app.svc.assign_role(&sys(), tenant_a(), user, role.unwrap()).await.unwrap();
+    let old_token = app.clock.now().timestamp();
+    assert_eq!(app.svc.session_roles(tenant_a(), user, old_token).await.unwrap(), Some(vec!["vendas".into()]));
+
+    // Trocou a senha: o token de antes deixa de valer; um login novo vale.
+    app.clock.advance(Duration::seconds(5));
+    let change = Commands::ChangePassword { current_password: PASSWORD.into(), new_password: "NovaSenha456".into() };
+    app.svc.change_password(tenant_a(), user, change).await.unwrap();
+    assert_eq!(app.svc.session_roles(tenant_a(), user, old_token).await.unwrap(), None);
+    let new_token = app.clock.now().timestamp();
+    assert!(app.svc.session_roles(tenant_a(), user, new_token).await.unwrap().is_some());
+
+    // Desativado: nenhuma sessão vale. Usuário inexistente também não.
+    app.svc.deactivate(&sys(), tenant_a(), user).await.unwrap();
+    assert_eq!(app.svc.session_roles(tenant_a(), user, new_token).await.unwrap(), None);
+    assert_eq!(app.svc.session_roles(tenant_a(), Uuid::now_v7(), new_token).await.unwrap(), None);
 }
 
 async fn conflito_de_concorrencia(store: Arc<dyn Store>) {
@@ -304,9 +340,9 @@ async fn isolamento_entre_tenants(store: Arc<dyn Store>) {
     let app = App::new(store).await;
     let id = app.svc.register(tenant_a(), App::register_cmd("fabio@exemplo.com", "Fábio")).await.unwrap();
 
-    assert_eq!(app.svc.list_users(tenant_a(), UserListFilter::default()).await.unwrap().total, 1);
-    assert_eq!(app.svc.list_users(tenant_b(), UserListFilter::default()).await.unwrap().total, 0);
-    assert_eq!(app.svc.get_user(tenant_b(), id).await.unwrap_err().code, "user.not_found");
+    assert_eq!(app.svc.list_users(&sys(), tenant_a(), UserListFilter::default()).await.unwrap().total, 1);
+    assert_eq!(app.svc.list_users(&sys(), tenant_b(), UserListFilter::default()).await.unwrap().total, 0);
+    assert_eq!(app.svc.get_user(&sys(), tenant_b(), id).await.unwrap_err().code, "user.not_found");
     let err = app.svc.login(tenant_b(), App::login_cmd("fabio@exemplo.com", PASSWORD)).await.unwrap_err();
     assert_eq!(err.code, "user.invalid_credentials");
 }
@@ -318,13 +354,16 @@ async fn listagem_pagina_e_busca(store: Arc<dyn Store>) {
         app.svc.register(tenant_a(), App::register_cmd(&email, name)).await.unwrap();
     }
 
-    let page2 =
-        app.svc.list_users(tenant_a(), UserListFilter { page: 2, page_size: 2, ..Default::default() }).await.unwrap();
+    let page2 = app
+        .svc
+        .list_users(&sys(), tenant_a(), UserListFilter { page: 2, page_size: 2, ..Default::default() })
+        .await
+        .unwrap();
     assert_eq!(page2.total, 5);
     assert_eq!(page2.items.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["Carlos", "Mariana"]);
 
     let search = UserListFilter { search: Some("PAUL".into()), ..Default::default() };
-    let found = app.svc.list_users(tenant_a(), search).await.unwrap();
+    let found = app.svc.list_users(&sys(), tenant_a(), search).await.unwrap();
     assert_eq!(found.items.iter().map(|u| u.name.as_str()).collect::<Vec<_>>(), ["Ana Paula", "Paulo"]);
 }
 
@@ -346,6 +385,7 @@ async fn dados_migram_de_sqlite_sem_perdas(target: Arc<dyn Store>) {
         let role = source
             .svc
             .create_role(
+                &sys(),
                 tenant,
                 Commands::CreateRole { name: "admin".into(), description: Some("Administração".into()) },
             )
@@ -353,7 +393,7 @@ async fn dados_migram_de_sqlite_sem_perdas(target: Arc<dyn Store>) {
             .unwrap();
         for i in 0..3 {
             let id = source.active_user(tenant, &format!("user{i}@exemplo.com"), &format!("Usuário {i} ção/ü")).await;
-            source.svc.assign_role(tenant, id, role).await.unwrap();
+            source.svc.assign_role(&sys(), tenant, id, role).await.unwrap();
             source.clock.advance(Duration::microseconds(123_456));
         }
         source.svc.register(tenant, App::register_cmd("pendente@exemplo.com", "Pendente")).await.unwrap();
@@ -370,4 +410,48 @@ async fn dados_migram_de_sqlite_sem_perdas(target: Arc<dyn Store>) {
     // A aplicação funciona normalmente no banco novo (login com a senha migrada).
     let migrated = App::new(target).await;
     migrated.svc.login(tenant_a(), App::login_cmd("user0@exemplo.com", PASSWORD)).await.unwrap();
+}
+
+// ---------- Autorização (nos casos de uso, não no HTTP) ----------
+
+async fn so_o_admin_gerencia_usuarios_e_papeis(store: Arc<dyn Store>) {
+    let app = App::new(store).await;
+    let alice = app.active_user(tenant_a(), "alice@exemplo.com", "Alice").await;
+    let bob = app.active_user(tenant_a(), "bob@exemplo.com", "Bob").await;
+    let member = Requester::new(alice, vec!["suporte".into()]);
+    let admin = Requester::new(bob, vec![kernel::roles::ADMIN.into()]);
+
+    // Quem não é admin: só os próprios dados.
+    assert!(app.svc.get_user(&member, tenant_a(), alice).await.is_ok());
+    app.svc.rename(&member, tenant_a(), alice, "Alice Souza").await.unwrap();
+    assert_eq!(forbidden(app.svc.get_user(&member, tenant_a(), bob).await), "auth.forbidden");
+    assert_eq!(forbidden(app.svc.rename(&member, tenant_a(), bob, "Outro").await), "auth.forbidden");
+    assert_eq!(forbidden(app.svc.list_users(&member, tenant_a(), UserListFilter::default()).await), "auth.forbidden");
+    assert_eq!(forbidden(app.svc.list_roles(&member, tenant_a()).await), "auth.forbidden");
+    assert_eq!(forbidden(app.svc.deactivate(&member, tenant_a(), bob).await), "auth.forbidden");
+    let create = || Commands::CreateRole { name: "auditoria".into(), description: None };
+    assert_eq!(forbidden(app.svc.create_role(&member, tenant_a(), create()).await), "auth.forbidden");
+
+    // Admin: gerencia todos, mas não desativa a si mesmo (não fica sem administrador por engano).
+    let role = app.svc.create_role(&admin, tenant_a(), create()).await.unwrap();
+    app.svc.assign_role(&admin, tenant_a(), alice, role).await.unwrap();
+    assert_eq!(app.svc.list_users(&admin, tenant_a(), UserListFilter::default()).await.unwrap().total, 2);
+    assert_eq!(forbidden(app.svc.deactivate(&admin, tenant_a(), bob).await), "user.self_deactivate");
+    app.svc.deactivate(&admin, tenant_a(), alice).await.unwrap();
+
+    // Conta criada pelo admin já nasce verificada e com o papel (sem e-mail de verificação).
+    let sent = app.email.count();
+    let carol =
+        app.svc.create_member(&admin, tenant_a(), "carol@exemplo.com", "Carol", PASSWORD, "suporte").await.unwrap();
+    assert_eq!(app.svc.get_user(&admin, tenant_a(), carol).await.unwrap().roles, ["suporte"]);
+    app.svc.login(tenant_a(), App::login_cmd("carol@exemplo.com", PASSWORD)).await.unwrap();
+    app.dispatch().await;
+    assert_eq!(app.email.count(), sent);
+    let err = app.svc.create_member(&member, tenant_a(), "dan@exemplo.com", "Dan", PASSWORD, "suporte").await;
+    assert_eq!(forbidden(err), "auth.forbidden");
+}
+
+/// Código do erro de um resultado que tinha de falhar.
+fn forbidden<T: std::fmt::Debug>(result: kernel::AppResult<T>) -> &'static str {
+    result.unwrap_err().code
 }

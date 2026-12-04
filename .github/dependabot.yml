@@ -1,0 +1,36 @@
+# Atualizações automáticas de dependências (abre pull requests; nada entra sem revisão).
+# Falhas de segurança conhecidas também são barradas no CI (job "audit").
+#
+# Tudo agrupado: um PR por ecossistema com as versões menores e outro com as maiores.
+# Sem grupos, cada dependência abre o próprio PR e a fila cresce mais rápido do que se
+# revisa (lição de um projeto real: 12 PRs abertos na primeira semana).
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    groups:
+      rust-minor:
+        patterns: ["*"]
+        update-types: [minor, patch]
+      rust-major:
+        patterns: ["*"]
+        update-types: [major]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories: [/, /deploy]
+    schedule:
+      interval: monthly
+    groups:
+      docker:
+        patterns: ["*"]

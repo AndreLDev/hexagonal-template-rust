@@ -10,6 +10,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# Actions fixadas por commit (a tag pode ser movida por quem a controla); o Dependabot
+# propõe as atualizações (ver .github/dependabot.yml).
 permissions:
   contents: read
 
@@ -22,11 +24,12 @@ jobs:
     name: Formatação e clippy
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
+          toolchain: stable
           components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-features --all-targets -- -D warnings
 
@@ -49,23 +52,99 @@ jobs:
       # A suíte de contrato cria um banco novo por teste neste servidor.
       TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/postgres
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo test --workspace --all-features
 
   build-features:
-    name: Build por banco (${{ matrix.features }})
+    name: Build só com ${{ matrix.features }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # Garante que cada driver compila sozinho (o binário só leva o banco escolhido).
+        # Garante que cada driver compila sozinho (o binário só leva o banco escolhido):
+        # código que só um banco usa precisa de #[cfg(feature = "...")].
         features: [sqlite, postgres]
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           key: ${{ matrix.features }}
       - run: cargo build -p app --release --no-default-features --features ${{ matrix.features }}
+
+  audit:
+    name: Dependências com falha de segurança conhecida
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: stable
+      - name: cargo audit (RustSec)
+        run: |
+          cargo install cargo-audit --locked --quiet
+          cargo audit
+
+  # Imagens de produção. Em pull request: só confere que montam (amd64, sem publicar).
+  # Na main (com testes e lint verdes): monta amd64 + arm64 e publica no GHCR, para o
+  # servidor só baixar (`docker compose pull`), sem compilar. A API compila de forma
+  # cruzada (ver Dockerfile); o QEMU só roda os poucos comandos da imagem final ARM.
+  # Se o servidor for só x86, tire o arm64 de `platforms` (o build fica mais rápido).
+  docker:
+    name: Imagens Docker (${{ matrix.image }})
+    needs: [lint, test, build-features]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: api
+            context: .
+            file: Dockerfile
+          - image: backup
+            context: deploy
+            file: deploy/backup.Dockerfile
+    env:
+      PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+        if: env.PUBLISH == 'true'
+        with:
+          platforms: arm64
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        if: env.PUBLISH == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      # Etiquetas: `latest` e `main` (a versão em uso) e `sha-xxxxxxx` (para voltar a uma
+      # versão anterior: IMAGE_TAG=sha-xxxxxxx no .env do servidor).
+      - id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/template-${{ matrix.image }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=ref,event=branch
+            type=sha,prefix=sha-
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.file }}
+          platforms: ${{ env.PUBLISH == 'true' && 'linux/amd64,linux/arm64' || 'linux/amd64' }}
+          push: ${{ env.PUBLISH == 'true' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}

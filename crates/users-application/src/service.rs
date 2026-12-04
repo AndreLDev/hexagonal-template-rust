@@ -2,11 +2,12 @@
 
 use std::sync::Arc;
 
-use kernel::{AppResult, Clock, IdGenerator, Paged, TenantId};
+use kernel::{AppError, AppResult, Clock, IdGenerator, Paged, TenantId};
 use serde::Deserialize;
 use users_domain::{Email, Role, RoleId, User, UserId, errors, password_policy};
 use uuid::Uuid;
 
+use crate::authz::Requester;
 use crate::dto::{RoleDto, UserDto, UserListFilter, UserSummaryDto};
 use crate::events;
 use crate::ports::{PasswordHasher, RepoError, RoleRepository, TokenGenerator, UserQueries, UserRepository};
@@ -152,25 +153,39 @@ impl UsersService {
         self.save(&mut user).await
     }
 
-    pub async fn rename(&self, tenant: TenantId, user_id: Uuid, name: &str) -> AppResult<()> {
+    // ---------- Administração (autorização pelo `Requester`) ----------
+
+    /// O próprio usuário, ou o administrador.
+    pub async fn rename(&self, by: &Requester, tenant: TenantId, user_id: Uuid, name: &str) -> AppResult<()> {
+        by.require_self_or_admin(user_id)?;
         let mut user = self.load(tenant, user_id).await?;
         user.rename(name, self.clock.now())?;
         self.save(&mut user).await
     }
 
-    pub async fn deactivate(&self, tenant: TenantId, user_id: Uuid) -> AppResult<()> {
+    pub async fn deactivate(&self, by: &Requester, tenant: TenantId, user_id: Uuid) -> AppResult<()> {
+        by.require_admin()?;
+        if by.user_id == user_id {
+            return Err(AppError::validation("user.self_deactivate", "Você não pode desativar a própria conta."));
+        }
         let mut user = self.load(tenant, user_id).await?;
         user.deactivate(self.clock.now())?;
         self.save(&mut user).await
     }
 
-    pub async fn reactivate(&self, tenant: TenantId, user_id: Uuid) -> AppResult<()> {
+    pub async fn reactivate(&self, by: &Requester, tenant: TenantId, user_id: Uuid) -> AppResult<()> {
+        by.require_admin()?;
         let mut user = self.load(tenant, user_id).await?;
         user.reactivate(self.clock.now())?;
         self.save(&mut user).await
     }
 
-    pub async fn create_role(&self, tenant: TenantId, cmd: CreateRole) -> AppResult<Uuid> {
+    pub async fn create_role(&self, by: &Requester, tenant: TenantId, cmd: CreateRole) -> AppResult<Uuid> {
+        by.require_admin()?;
+        self.insert_role(tenant, cmd).await
+    }
+
+    async fn insert_role(&self, tenant: TenantId, cmd: CreateRole) -> AppResult<Uuid> {
         let mut role =
             Role::create(RoleId(self.ids.new_id()), tenant, &cmd.name, cmd.description.as_deref(), self.clock.now())?;
         if self.roles.name_exists(tenant, role.name()).await? {
@@ -183,30 +198,126 @@ impl UsersService {
         }
     }
 
-    pub async fn assign_role(&self, tenant: TenantId, user_id: Uuid, role_id: Uuid) -> AppResult<()> {
+    pub async fn assign_role(&self, by: &Requester, tenant: TenantId, user_id: Uuid, role_id: Uuid) -> AppResult<()> {
+        by.require_admin()?;
+        self.give_role(tenant, user_id, role_id).await
+    }
+
+    pub async fn revoke_role(&self, by: &Requester, tenant: TenantId, user_id: Uuid, role_id: Uuid) -> AppResult<()> {
+        by.require_admin()?;
+        self.take_role(tenant, user_id, role_id).await
+    }
+
+    async fn give_role(&self, tenant: TenantId, user_id: Uuid, role_id: Uuid) -> AppResult<()> {
         let mut user = self.load(tenant, user_id).await?;
         let role = self.roles.get(tenant, RoleId(role_id)).await?.ok_or_else(|| errors::role_not_found(role_id))?;
         user.assign_role(&role, self.clock.now())?;
         self.save(&mut user).await
     }
 
-    pub async fn revoke_role(&self, tenant: TenantId, user_id: Uuid, role_id: Uuid) -> AppResult<()> {
+    async fn take_role(&self, tenant: TenantId, user_id: Uuid, role_id: Uuid) -> AppResult<()> {
         let mut user = self.load(tenant, user_id).await?;
         user.revoke_role(RoleId(role_id), self.clock.now())?;
         self.save(&mut user).await
     }
 
+    /// Cria (ou promove) um usuário já verificado com o papel informado (criado se não existir).
+    /// Usado pelo admin no painel e na preparação do banco ([`Requester::system`]).
+    pub async fn create_member(
+        &self,
+        by: &Requester,
+        tenant: TenantId,
+        email: &str,
+        name: &str,
+        password: &str,
+        role: &str,
+    ) -> AppResult<Uuid> {
+        by.require_admin()?;
+        let email = Email::parse(email)?;
+        let role_id = self.ensure_role(tenant, role).await?;
+        let mut user = match self.users.get_by_email(tenant, &email).await? {
+            Some(existing) => existing,
+            None => {
+                password_policy::validate(password)?;
+                let token = self.tokens.generate();
+                let now = self.clock.now();
+                let mut user = User::register(
+                    UserId(self.ids.new_id()),
+                    tenant,
+                    email,
+                    name,
+                    self.hasher.hash(password),
+                    self.ids.new_id(),
+                    &token,
+                    now,
+                )?;
+                user.verify_email(&token, now)?;
+                // Conta criada pelo administrador: não envia e-mail de verificação.
+                user.take_events();
+                user
+            }
+        };
+        let role = self.roles.get(tenant, RoleId(role_id)).await?.ok_or_else(|| errors::role_not_found(role_id))?;
+        match user.assign_role(&role, self.clock.now()) {
+            Ok(()) => self.save(&mut user).await?,
+            Err(e) if e.code == "user.role_already_assigned" => {}
+            Err(e) => return Err(e),
+        }
+        Ok(user.id().0)
+    }
+
+    async fn ensure_role(&self, tenant: TenantId, name: &str) -> AppResult<Uuid> {
+        let normalized = Role::normalize_name(name)?;
+        if let Some(role) = self.queries.list_roles(tenant).await?.into_iter().find(|r| r.name == normalized) {
+            return Ok(role.id);
+        }
+        self.insert_role(tenant, CreateRole { name: normalized, description: None }).await
+    }
+
+    /// Papéis ATUAIS de uma sessão, ou `None` se ela não vale mais (conta desativada,
+    /// senha trocada ou papel retirado depois de `issued_at`). Usado a cada requisição
+    /// autenticada para não confiar nos papéis gravados no token.
+    pub async fn session_roles(
+        &self,
+        tenant: TenantId,
+        user_id: Uuid,
+        issued_at: i64,
+    ) -> AppResult<Option<Vec<String>>> {
+        let Some(user) = self.users.get(tenant, UserId(user_id)).await? else { return Ok(None) };
+        if !user.accepts_session(issued_at) {
+            return Ok(None);
+        }
+        let names: std::collections::HashMap<Uuid, String> =
+            self.queries.list_roles(tenant).await?.into_iter().map(|r| (r.id, r.name)).collect();
+        Ok(Some(user.state().roles.iter().filter_map(|r| names.get(&r.role_id.0).cloned()).collect()))
+    }
+
     // ---------- Queries (lado de leitura: não passam pelo domínio) ----------
 
-    pub async fn get_user(&self, tenant: TenantId, id: Uuid) -> AppResult<UserDto> {
+    /// O próprio usuário, ou o administrador.
+    pub async fn get_user(&self, by: &Requester, tenant: TenantId, id: Uuid) -> AppResult<UserDto> {
+        by.require_self_or_admin(id)?;
+        self.session_user(tenant, id).await
+    }
+
+    /// Dados do usuário que acabou de se autenticar (login), para
+    /// montar a sessão. Não é uma consulta para adapters expostos sem autenticação prévia.
+    pub async fn session_user(&self, tenant: TenantId, id: Uuid) -> AppResult<UserDto> {
         self.queries.get_user(tenant, id).await?.ok_or_else(|| errors::user_not_found(id))
     }
 
-    pub async fn list_users(&self, tenant: TenantId, filter: UserListFilter) -> AppResult<Paged<UserSummaryDto>> {
+    pub async fn list_users(
+        &self,
+        by: &Requester,
+        tenant: TenantId,
+        filter: UserListFilter,
+    ) -> AppResult<Paged<UserSummaryDto>> {
+        by.require_admin()?;
         Ok(self.queries.list_users(tenant, &filter.normalized()).await?)
     }
 
-    pub async fn list_roles(&self, tenant: TenantId) -> AppResult<Vec<RoleDto>> {
+    pub async fn list_roles(&self, by: &Requester, tenant: TenantId) -> AppResult<Vec<RoleDto>> {
+        by.require_admin()?;
         Ok(self.queries.list_roles(tenant).await?)
     }
 

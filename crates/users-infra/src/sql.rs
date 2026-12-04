@@ -21,9 +21,18 @@ fn corrupt(what: &str, value: &str) -> RepoError {
 }
 
 const USER_COLUMNS: &str = "id, tenant_id, email, name, password_hash, status, created_at, email_verified_at, \
-     last_login_at, failed_login_attempts, locked_until, deactivated_at, version";
+     last_login_at, failed_login_attempts, locked_until, deactivated_at, sessions_valid_after, version";
 
 const OUTBOX_COLUMNS: &str = "id, tenant_id, event_type, payload, occurred_at, processed_at, attempts, last_error";
+
+/// `format!` de SQL montado só com constantes do código (colunas, filtros fixos, tipos do
+/// domínio). O sqlx 0.9 exige marcar SQL dinâmico como conferido (`AssertSqlSafe`):
+/// valores que vêm do usuário nunca entram aqui, vão sempre por `.bind`.
+macro_rules! trusted_sql {
+    ($($arg:tt)*) => {
+        sqlx::AssertSqlSafe(format!($($arg)*))
+    };
+}
 
 macro_rules! sql_store {
     ($store:ident, $db:ty, $pool:ty, $row:ty, $migrations:literal) => {
@@ -52,6 +61,7 @@ macro_rules! sql_store {
                     failed_login_attempts: row.try_get("failed_login_attempts").map_err(map_err)?,
                     locked_until: row.try_get("locked_until").map_err(map_err)?,
                     deactivated_at: row.try_get("deactivated_at").map_err(map_err)?,
+                    sessions_valid_after: row.try_get("sessions_valid_after").map_err(map_err)?,
                     roles: Vec::new(),
                     tokens: Vec::new(),
                     version: row.try_get("version").map_err(map_err)?,
@@ -121,7 +131,7 @@ macro_rules! sql_store {
             }
 
             async fn insert_user_rows(tx: &mut sqlx::Transaction<'_, $db>, s: &UserState, new_version: i64) -> RepoResult<()> {
-                sqlx::query(&format!("INSERT INTO users_user ({USER_COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)"))
+                sqlx::query(trusted_sql!("INSERT INTO users_user ({USER_COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"))
                     .bind(s.id.0)
                     .bind(s.tenant_id.0)
                     .bind(s.email.as_str())
@@ -134,6 +144,7 @@ macro_rules! sql_store {
                     .bind(s.failed_login_attempts)
                     .bind(s.locked_until)
                     .bind(s.deactivated_at)
+                    .bind(s.sessions_valid_after)
                     .bind(new_version)
                     .execute(&mut **tx)
                     .await
@@ -172,7 +183,7 @@ macro_rules! sql_store {
             }
 
             async fn insert_outbox(tx: &mut sqlx::Transaction<'_, $db>, m: &OutboxMessage) -> RepoResult<()> {
-                sqlx::query(&format!("INSERT INTO infra_outbox ({OUTBOX_COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"))
+                sqlx::query(trusted_sql!("INSERT INTO infra_outbox ({OUTBOX_COLUMNS}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"))
                     .bind(m.id)
                     .bind(m.tenant_id.0)
                     .bind(&m.event_type)
@@ -201,7 +212,7 @@ macro_rules! sql_store {
                 Ok(())
             }
 
-            fn push_user_filters<'a>(qb: &mut QueryBuilder<'a, $db>, tenant: TenantId, filter: &'a UserListFilter) {
+            fn push_user_filters(qb: &mut QueryBuilder<$db>, tenant: TenantId, filter: &UserListFilter) {
                 qb.push(" WHERE tenant_id = ").push_bind(tenant.0);
                 if let Some(status) = filter.status {
                     qb.push(" AND status = ").push_bind(status.as_str());
@@ -217,7 +228,7 @@ macro_rules! sql_store {
         #[async_trait]
         impl UserRepository for $store {
             async fn get(&self, tenant: TenantId, id: UserId) -> RepoResult<Option<User>> {
-                let row = sqlx::query(&format!("SELECT {USER_COLUMNS} FROM users_user WHERE tenant_id = $1 AND id = $2"))
+                let row = sqlx::query(trusted_sql!("SELECT {USER_COLUMNS} FROM users_user WHERE tenant_id = $1 AND id = $2"))
                     .bind(tenant.0)
                     .bind(id.0)
                     .fetch_optional(&self.pool)
@@ -227,7 +238,7 @@ macro_rules! sql_store {
             }
 
             async fn get_by_email(&self, tenant: TenantId, email: &Email) -> RepoResult<Option<User>> {
-                let row = sqlx::query(&format!("SELECT {USER_COLUMNS} FROM users_user WHERE tenant_id = $1 AND email = $2"))
+                let row = sqlx::query(trusted_sql!("SELECT {USER_COLUMNS} FROM users_user WHERE tenant_id = $1 AND email = $2"))
                     .bind(tenant.0)
                     .bind(email.as_str())
                     .fetch_optional(&self.pool)
@@ -256,8 +267,8 @@ macro_rules! sql_store {
                 } else {
                     let updated = sqlx::query(
                         "UPDATE users_user SET name = $1, password_hash = $2, status = $3, email_verified_at = $4, \
-                         last_login_at = $5, failed_login_attempts = $6, locked_until = $7, deactivated_at = $8, version = $9 \
-                         WHERE id = $10 AND tenant_id = $11 AND version = $12",
+                         last_login_at = $5, failed_login_attempts = $6, locked_until = $7, deactivated_at = $8, \
+                         sessions_valid_after = $9, version = $10 WHERE id = $11 AND tenant_id = $12 AND version = $13",
                     )
                     .bind(&s.name)
                     .bind(&s.password_hash.0)
@@ -267,6 +278,7 @@ macro_rules! sql_store {
                     .bind(s.failed_login_attempts)
                     .bind(s.locked_until)
                     .bind(s.deactivated_at)
+                    .bind(s.sessions_valid_after)
                     .bind(new_version)
                     .bind(s.id.0)
                     .bind(s.tenant_id.0)
@@ -331,7 +343,7 @@ macro_rules! sql_store {
         #[async_trait]
         impl UserQueries for $store {
             async fn get_user(&self, tenant: TenantId, id: Uuid) -> RepoResult<Option<UserDto>> {
-                let row = sqlx::query(&format!("SELECT {USER_COLUMNS} FROM users_user WHERE tenant_id = $1 AND id = $2"))
+                let row = sqlx::query(trusted_sql!("SELECT {USER_COLUMNS} FROM users_user WHERE tenant_id = $1 AND id = $2"))
                     .bind(tenant.0)
                     .bind(id)
                     .fetch_optional(&self.pool)
@@ -379,24 +391,44 @@ macro_rules! sql_store {
                     .push(" OFFSET ")
                     .push_bind(filter.offset() as i64);
 
-                let items = page
+                let users = page
                     .build()
                     .fetch_all(&self.pool)
                     .await
                     .map_err(map_err)?
                     .iter()
-                    .map(|row| {
-                        let u = Self::user_from_row(row)?;
-                        Ok(UserSummaryDto {
-                            id: u.id.0,
-                            email: u.email.as_str().to_string(),
-                            name: u.name,
-                            status: u.status.as_str().to_string(),
-                            created_at: u.created_at,
-                            last_login_at: u.last_login_at,
-                        })
-                    })
+                    .map(Self::user_from_row)
                     .collect::<RepoResult<Vec<_>>>()?;
+
+                // Papéis da página inteira numa consulta só (nada de uma por usuário).
+                let mut roles_by_user: std::collections::HashMap<Uuid, Vec<String>> = std::collections::HashMap::new();
+                if !users.is_empty() {
+                    let mut q = QueryBuilder::<$db>::new(
+                        "SELECT ur.user_id, r.name FROM users_user_role ur JOIN users_role r ON r.id = ur.role_id WHERE ur.user_id IN (",
+                    );
+                    let mut ids = q.separated(", ");
+                    for u in &users {
+                        ids.push_bind(u.id.0);
+                    }
+                    q.push(") ORDER BY r.name");
+                    for row in q.build().fetch_all(&self.pool).await.map_err(map_err)? {
+                        let user: Uuid = row.try_get("user_id").map_err(map_err)?;
+                        roles_by_user.entry(user).or_default().push(row.try_get("name").map_err(map_err)?);
+                    }
+                }
+
+                let items = users
+                    .into_iter()
+                    .map(|u| UserSummaryDto {
+                        roles: roles_by_user.remove(&u.id.0).unwrap_or_default(),
+                        id: u.id.0,
+                        email: u.email.as_str().to_string(),
+                        name: u.name,
+                        status: u.status.as_str().to_string(),
+                        created_at: u.created_at,
+                        last_login_at: u.last_login_at,
+                    })
+                    .collect();
 
                 Ok(Paged { items, page: filter.page, page_size: filter.page_size, total: total as u64 })
             }
@@ -416,7 +448,7 @@ macro_rules! sql_store {
         #[async_trait]
         impl OutboxStore for $store {
             async fn fetch_pending(&self, limit: u32, max_attempts: i32) -> RepoResult<Vec<OutboxMessage>> {
-                sqlx::query(&format!(
+                sqlx::query(trusted_sql!(
                     "SELECT {OUTBOX_COLUMNS} FROM infra_outbox WHERE processed_at IS NULL AND attempts < $1 ORDER BY occurred_at LIMIT $2"
                 ))
                 .bind(max_attempts)
@@ -481,7 +513,10 @@ macro_rules! sql_store {
         #[async_trait]
         impl SnapshotStore for $store {
             async fn migrate(&self) -> RepoResult<()> {
-                sqlx::migrate!($migrations).run(&self.pool).await.map_err(|e| RepoError::Storage(e.to_string()))
+                let mut migrator = sqlx::migrate!($migrations);
+                // Convive com as migrations de outros contextos (módulos) no mesmo banco.
+                migrator.set_ignore_missing(true);
+                migrator.run(&self.pool).await.map_err(|e| RepoError::Storage(e.to_string()))
             }
 
             async fn export(&self) -> RepoResult<Snapshot> {
@@ -494,7 +529,7 @@ macro_rules! sql_store {
                     .collect::<RepoResult<Vec<_>>>()?;
 
                 let mut users: HashMap<Uuid, UserState> = HashMap::new();
-                for row in sqlx::query(&format!("SELECT {USER_COLUMNS} FROM users_user")).fetch_all(&self.pool).await.map_err(map_err)? {
+                for row in sqlx::query(trusted_sql!("SELECT {USER_COLUMNS} FROM users_user")).fetch_all(&self.pool).await.map_err(map_err)? {
                     let u = Self::user_from_row(&row)?;
                     users.insert(u.id.0, u);
                 }
@@ -511,7 +546,7 @@ macro_rules! sql_store {
                     }
                 }
 
-                let outbox = sqlx::query(&format!("SELECT {OUTBOX_COLUMNS} FROM infra_outbox"))
+                let outbox = sqlx::query(trusted_sql!("SELECT {OUTBOX_COLUMNS} FROM infra_outbox"))
                     .fetch_all(&self.pool)
                     .await
                     .map_err(map_err)?
@@ -591,9 +626,9 @@ mod postgres {
     sql_store!(PgStore, sqlx::Postgres, sqlx::PgPool, sqlx::postgres::PgRow, "./migrations/postgres");
 
     impl PgStore {
-        pub async fn connect(url: &str) -> Result<Self, String> {
+        pub async fn connect(url: &str, pool: crate::PoolConfig) -> Result<Self, String> {
             let pool = sqlx::postgres::PgPoolOptions::new()
-                .max_connections(10)
+                .max_connections(pool.max_connections)
                 .connect(url)
                 .await
                 .map_err(|e| format!("falha ao conectar no Postgres: {e}"))?;
@@ -614,7 +649,7 @@ mod sqlite {
     sql_store!(SqliteStore, sqlx::Sqlite, sqlx::SqlitePool, sqlx::sqlite::SqliteRow, "./migrations/sqlite");
 
     impl SqliteStore {
-        pub async fn connect(url: &str) -> Result<Self, String> {
+        pub async fn connect(url: &str, pool: crate::PoolConfig) -> Result<Self, String> {
             let options = sqlx::sqlite::SqliteConnectOptions::from_str(url)
                 .map_err(|e| format!("URL SQLite inválida: {e}"))?
                 .create_if_missing(true)
@@ -622,7 +657,7 @@ mod sqlite {
                 .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
                 .busy_timeout(std::time::Duration::from_secs(10));
             let pool = sqlx::sqlite::SqlitePoolOptions::new()
-                .max_connections(5)
+                .max_connections(pool.max_connections)
                 .connect_with(options)
                 .await
                 .map_err(|e| format!("falha ao abrir SQLite: {e}"))?;

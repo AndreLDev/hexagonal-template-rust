@@ -1,0 +1,30 @@
+# Proxy público com HTTPS automático (Let's Encrypt).
+# Só o Caddy publica portas; a API e o banco ficam em redes internas do compose.
+{
+	email {$ACME_EMAIL}
+}
+
+{$SITE_DOMAIN} {
+	encode zstd gzip
+
+	# Corpo máximo por requisição (a API também limita: 256 KB por padrão).
+	request_body {
+		max_size 1MB
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		-Server
+		-X-Powered-By
+	}
+
+	# Caminhos que só robôs procuram (WordPress, .env, .git...): corta logo aqui.
+	@probes path /.env* /.git* /wp-admin* /wp-login* /xmlrpc.php /phpmyadmin* /*.php /server-status
+	respond @probes 404
+
+	reverse_proxy api:8080 {
+		# IP real do cliente para o limite de tentativas da API. SOBRESCREVE o que vier de
+		# fora: ninguém consegue forjar o próprio IP mandando o cabeçalho.
+		header_up X-Client-Ip {remote_host}
+	}
+}

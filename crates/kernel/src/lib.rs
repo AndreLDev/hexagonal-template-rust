@@ -8,6 +8,19 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Papéis que o CÓDIGO conhece: vocabulário comum aos contextos (Usuários cria e atribui;
+/// cada contexto decide permissões a partir deles; o JWT os carrega). Um lugar só para os
+/// nomes, nada de `"admin"` espalhado pelo código.
+///
+/// Papéis do negócio (ex.: `"vendas"`, `"estoque"`) entram aqui quando algum caso de uso
+/// precisar decidir por eles; os demais existem só como dados (agregado `Role`).
+pub mod roles {
+    /// Administrador da instalação: pode tudo.
+    pub const ADMIN: &str = "admin";
+    /// Papéis criados pela preparação do banco (`migrate`).
+    pub const BUILT_IN: [&str; 1] = [ADMIN];
+}
+
 /// Instante sempre em UTC. Adapters normalizam para microssegundos (ver [`truncate_micros`]).
 pub type Timestamp = DateTime<Utc>;
 
@@ -23,6 +36,10 @@ pub fn truncate_micros(t: Timestamp) -> Timestamp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ErrorKind {
     Validation,
+    /// Precisa estar autenticado (HTTP 401).
+    Unauthorized,
+    /// Autenticado, mas sem permissão (HTTP 403).
+    Forbidden,
     NotFound,
     Conflict,
     Internal,
@@ -50,6 +67,12 @@ impl AppError {
     }
     pub fn conflict(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Conflict, code, message)
+    }
+    pub fn unauthorized(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Unauthorized, code, message)
+    }
+    pub fn forbidden(code: &'static str, message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::Forbidden, code, message)
     }
     pub fn internal(code: &'static str, message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Internal, code, message)

@@ -30,6 +30,8 @@ pub struct UserSummaryDto {
     pub status: String,
     pub created_at: Timestamp,
     pub last_login_at: Option<Timestamp>,
+    /// Nomes dos papéis, em ordem alfabética.
+    pub roles: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

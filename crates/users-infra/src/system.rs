@@ -96,12 +96,21 @@ impl TokenGenerator for RandomTokens {
 }
 
 /// Adapter de desenvolvimento: "envia" o e-mail escrevendo no log. Troque por SMTP/SES.
-pub struct LoggingEmailSender;
+///
+/// O corpo traz códigos de verificação e de troca de senha: só vai para o log com
+/// `log_body = true` (desenvolvimento). Em produção, quem lê os logs não pode tomar uma conta.
+pub struct LoggingEmailSender {
+    pub log_body: bool,
+}
 
 #[async_trait]
 impl EmailSender for LoggingEmailSender {
     async fn send(&self, message: EmailMessage) -> Result<(), String> {
-        tracing::info!(to = %message.to, subject = %message.subject, body = %message.body, "e-mail");
+        if self.log_body {
+            tracing::info!(to = %message.to, subject = %message.subject, body = %message.body, "e-mail (desenvolvimento)");
+        } else {
+            tracing::info!(to = %message.to, subject = %message.subject, "e-mail não enviado: configure um provedor de e-mail");
+        }
         Ok(())
     }
 }

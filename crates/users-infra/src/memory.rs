@@ -162,6 +162,12 @@ impl UserQueries for MemoryStore {
             .skip(filter.offset() as usize)
             .take(filter.page_size as usize)
             .map(|u| UserSummaryDto {
+                roles: {
+                    let mut roles: Vec<String> =
+                        u.roles.iter().filter_map(|r| db.roles.get(&r.role_id.0)).map(|r| r.name.clone()).collect();
+                    roles.sort();
+                    roles
+                },
                 id: u.id.0,
                 email: u.email.as_str().to_string(),
                 name: u.name.clone(),

@@ -8,10 +8,12 @@
 //!   dos eventos de domínio.
 //! - [`outbox`]: despacho assíncrono e idempotente das mensagens do outbox.
 
+pub mod authz;
 pub mod dto;
 pub mod events;
 pub mod outbox;
 pub mod ports;
 pub mod service;
 
+pub use authz::Requester;
 pub use service::{Commands, UsersService};

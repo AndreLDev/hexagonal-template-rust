@@ -12,6 +12,6 @@ mod values;
 pub use role::{Role, RoleState};
 pub use user::{
     LOCKOUT_MINUTES, MAX_FAILED_LOGINS, RESET_TOKEN_HOURS, TokenPurpose, User, UserEvent, UserRole, UserState,
-    UserStatus, UserToken, VERIFICATION_TOKEN_HOURS,
+    UserStatus, UserToken, VERIFICATION_TOKEN_HOURS, session_accepted,
 };
 pub use values::{Email, PasswordHash, RoleId, UserId, password_policy, token_hash};

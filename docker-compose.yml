@@ -1,0 +1,158 @@
+# Produção (uma VM com tudo): Postgres + API + Caddy (HTTPS automático) + backup diário.
+#
+#   cp .env.example .env   # e preencha
+#
+# Servidor (imagens prontas do GHCR, publicadas pelo CI a cada push na main; nada compila):
+#   docker login ghcr.io -u <usuário-do-github>   # se o repositório for privado; senha = token read:packages
+#   docker compose pull && docker compose up -d
+#   Voltar a uma versão anterior: IMAGE_TAG=sha-xxxxxxx no .env e os mesmos dois comandos.
+#
+# Desenvolvimento (compila na máquina, com o mesmo nome de imagem):
+#   docker compose up -d --build
+#
+# Segurança em camadas:
+# - Só o Caddy publica portas (80/443). O banco fica numa rede interna SEM saída para a
+#   internet, que só a API, o `migrate` e o backup alcançam.
+# - A API usa um usuário do banco com privilégio mínimo (não apaga tabelas nem o histórico);
+#   o dono do banco só aparece no contêiner `migrate`, que prepara o banco e sai.
+# - Contêineres sem privilégios extras, com sistema de arquivos só de leitura onde dá.
+# - Backup diário do banco (pg_dump), criptografado com a chave pública do dono
+#   (BACKUP_AGE_RECIPIENT) e guardado por BACKUP_KEEP_DAYS dias.
+
+name: ${COMPOSE_PROJECT_NAME:-template}
+
+x-hardening: &hardening
+  security_opt:
+    - no-new-privileges:true
+  # Logs com rotação (no Linux o padrão cresce sem limite e enche o disco).
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "5"
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    <<: *hardening
+    command: ["postgres", "-c", "log_connections=on", "-c", "password_encryption=scram-sha-256"]
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: app_owner
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD no .env}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app_owner -d app"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  db-backup:
+    build:
+      context: ./deploy
+      dockerfile: backup.Dockerfile
+    image: ${IMAGE_REGISTRY:-ghcr.io/your-org}/template-backup:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    <<: *hardening
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: app_owner
+      PGDATABASE: app
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+      # Chave PÚBLICA do age: os backups saem criptografados (a privada fica fora do servidor).
+      BACKUP_AGE_RECIPIENT: ${BACKUP_AGE_RECIPIENT:-}
+    volumes:
+      - db-backups:/backups
+    networks: [backend]
+
+  # Prepara o banco e sai: migrations com o dono do banco, usuário de privilégio mínimo,
+  # papéis e administrador inicial. A senha do dono só existe neste contêiner, nunca no
+  # processo que atende a internet.
+  migrate:
+    build: .
+    image: ${IMAGE_REGISTRY:-ghcr.io/your-org}/template-api:${IMAGE_TAG:-latest}
+    command: ["migrate"]
+    restart: "no"
+    healthcheck:
+      disable: true
+    <<: *hardening
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://${DB_APP_USER:-template_app}:${DB_APP_PASSWORD:?defina DB_APP_PASSWORD no .env}@db:5432/app
+      DATABASE_ADMIN_URL: postgres://app_owner:${POSTGRES_PASSWORD}@db:5432/app
+      DB_APP_USER: ${DB_APP_USER:-template_app}
+      DB_APP_PASSWORD: ${DB_APP_PASSWORD}
+      RUST_LOG: ${RUST_LOG:-info}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      ADMIN_NAME: ${ADMIN_NAME:-}
+    networks: [backend]
+
+  api:
+    build: .
+    image: ${IMAGE_REGISTRY:-ghcr.io/your-org}/template-api:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    <<: *hardening
+    cap_drop: [ALL]
+    read_only: true
+    tmpfs: [/tmp]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      # Só o usuário de privilégio mínimo; o banco já foi preparado pelo `migrate`.
+      DATABASE_URL: postgres://${DB_APP_USER:-template_app}:${DB_APP_PASSWORD:?defina DB_APP_PASSWORD no .env}@db:5432/app
+      DB_MAX_CONNECTIONS: ${DB_MAX_CONNECTIONS:-5}
+      SETUP_ON_START: "false"
+      EMAIL_LOG_BODY: "false"
+      JWT_SECRET: ${JWT_SECRET:?defina JWT_SECRET no .env (32+ caracteres)}
+      RUST_LOG: ${RUST_LOG:-info}
+      OPEN_REGISTRATION: ${OPEN_REGISTRATION:-true}
+    networks: [backend, frontend]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    <<: *hardening
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?defina SITE_DOMAIN no .env}
+      ACME_EMAIL: ${ACME_EMAIL:?defina ACME_EMAIL no .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks: [frontend]
+
+networks:
+  # Banco: sem rota para fora. Só API, migrate e backup entram.
+  backend:
+    internal: true
+  frontend: {}
+
+volumes:
+  db-data:
+  db-backups:
+  caddy-data:
+  caddy-config:

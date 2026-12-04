@@ -5,7 +5,7 @@
 use std::path::Path;
 
 /// Crates de infraestrutura que o núcleo nunca pode conhecer.
-const INFRA: &[&str] = &["sqlx", "axum", "tokio", "tower", "reqwest", "users-infra", "users-http"];
+const INFRA: &[&str] = &["sqlx", "axum", "tokio", "tower", "reqwest", "users-infra", "users-http", "web-common"];
 
 fn dependencies_of(krate: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(krate).join("Cargo.toml");
@@ -46,4 +46,13 @@ fn adapter_http_nao_conhece_o_banco() {
     let deps = dependencies_of("users-http");
     assert!(!declares(&deps, "users-infra"));
     assert!(!declares(&deps, "sqlx"));
+}
+
+#[test]
+fn pecas_http_compartilhadas_nao_conhecem_banco_nem_contextos() {
+    // web-common é genérico: JWT, tenant, Problem Details e a camada de segurança.
+    let deps = dependencies_of("web-common");
+    for forbidden in ["sqlx", "users-infra", "users-domain", "users-application", "users-http"] {
+        assert!(!declares(&deps, forbidden), "web-common não pode depender de {forbidden}");
+    }
 }

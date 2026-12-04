@@ -101,6 +101,10 @@ pub struct UserState {
     pub failed_login_attempts: i32,
     pub locked_until: Option<Timestamp>,
     pub deactivated_at: Option<Timestamp>,
+    /// Sessões (JWT) emitidas antes deste instante deixam de valer: troca de senha,
+    /// desativação ou papel retirado encerram os acessos abertos na hora.
+    #[serde(default)]
+    pub sessions_valid_after: Option<Timestamp>,
     pub roles: Vec<UserRole>,
     /// Apenas tokens ainda não usados são carregados; usados ficam como histórico no banco.
     pub tokens: Vec<UserToken>,
@@ -124,6 +128,12 @@ pub enum UserEvent {
     Reactivated,
     RoleAssigned { role_id: RoleId },
     RoleRevoked { role_id: RoleId },
+}
+
+/// Regra de validade de sessão, também usada pelo lado de leitura (sem carregar o agregado).
+/// Comparação em segundos inteiros: um login feito no mesmo segundo do encerramento vale.
+pub fn session_accepted(status: UserStatus, sessions_valid_after: Option<Timestamp>, issued_at: i64) -> bool {
+    status == UserStatus::Active && sessions_valid_after.is_none_or(|t| issued_at >= t.timestamp())
 }
 
 /// Agregado Usuário.
@@ -172,6 +182,7 @@ impl User {
                 failed_login_attempts: 0,
                 locked_until: None,
                 deactivated_at: None,
+                sessions_valid_after: None,
                 roles: Vec::new(),
                 tokens: Vec::new(),
                 version: 0,
@@ -216,6 +227,12 @@ impl User {
     }
     pub fn is_locked(&self, now: Timestamp) -> bool {
         self.state.locked_until.is_some_and(|until| until > now)
+    }
+
+    /// Uma sessão emitida em `issued_at` (segundos Unix, como o `iat` do JWT) ainda vale?
+    /// Só para contas ativas e emitidas depois do último encerramento de sessões.
+    pub fn accepts_session(&self, issued_at: i64) -> bool {
+        session_accepted(self.state.status, self.state.sessions_valid_after, issued_at)
     }
 
     /// Retira os eventos pendentes (a aplicação mapeia para o outbox antes de gravar).
@@ -343,6 +360,7 @@ impl User {
         }
         self.state.status = UserStatus::Deactivated;
         self.state.deactivated_at = Some(now);
+        self.end_sessions(now);
         self.raise(UserEvent::Deactivated, now);
         Ok(())
     }
@@ -377,13 +395,20 @@ impl User {
         if self.state.roles.len() == before {
             return Err(errors::role_not_assigned());
         }
+        self.end_sessions(now);
         self.raise(UserEvent::RoleRevoked { role_id }, now);
         Ok(())
     }
 
     fn set_password(&mut self, new_hash: PasswordHash, now: Timestamp) {
         self.state.password_hash = new_hash;
+        self.end_sessions(now);
         self.raise(UserEvent::PasswordChanged, now);
+    }
+
+    /// Encerra todas as sessões abertas (os JWT emitidos até agora deixam de valer).
+    fn end_sessions(&mut self, now: Timestamp) {
+        self.state.sessions_valid_after = Some(now);
     }
 
     fn issue_token(&mut self, id: Uuid, purpose: TokenPurpose, raw: &str, lifetime: Duration, now: Timestamp) {
@@ -452,6 +477,30 @@ mod tests {
         user.verify_email(TOKEN, now()).unwrap();
         user.take_events();
         user
+    }
+
+    #[test]
+    fn sessoes_abertas_caem_ao_trocar_senha_desativar_ou_perder_papel() {
+        let login = now().timestamp();
+        let later = now() + Duration::minutes(5);
+
+        let mut user = active_user();
+        assert!(user.accepts_session(login));
+        user.change_password(true, false, PasswordHash("nova".into()), later).unwrap();
+        assert!(!user.accepts_session(login), "token antigo deixa de valer");
+        assert!(user.accepts_session(later.timestamp()), "login novo vale");
+
+        let mut user = active_user();
+        let role = Role::create(RoleId(Uuid::now_v7()), tenant(), "vendas", None, now()).unwrap();
+        user.assign_role(&role, now()).unwrap();
+        user.revoke_role(role.id(), later).unwrap();
+        assert!(!user.accepts_session(login));
+
+        let mut user = active_user();
+        user.deactivate(later).unwrap();
+        assert!(!user.accepts_session(later.timestamp() + 60), "desativado não tem sessão");
+
+        assert!(!new_user().accepts_session(login), "pendente de verificação não tem sessão");
     }
 
     #[test]

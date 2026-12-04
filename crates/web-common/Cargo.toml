@@ -1,0 +1,20 @@
+[package]
+name = "web-common"
+description = "Peças HTTP compartilhadas pelos adapters primários: JWT, tenant, Problem Details."
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+kernel.workspace = true
+axum.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+chrono.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+base64.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+async-trait.workspace = true

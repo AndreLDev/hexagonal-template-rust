@@ -70,6 +70,11 @@ written to the **outbox in the same transaction** → the dispatcher delivers it
 | 11 | **Classified errors** (Validation, NotFound, Conflict, Internal); driver errors never leak. | `Result<T>` + ProblemDetails | `AppError` + Problem Details |
 | 12 | **Cost-driven choice**: database chosen by configuration (C#) and by compile-time feature + URL (Rust — the binary only ships the driver in use). | `Database:Provider` | `--features postgres` + `DATABASE_URL` |
 | 13 | **Four levels of tests**: pure domain; the real application on each database (**contract suite**: the same tests run against every provider); architecture; migration between databases. | xUnit v3 + NetArchTest + Testcontainers | `cargo test` + generic suite via macro |
+| 14 | **Authorization in the use cases**, never only in HTTP: each protected use case checks the requester on its first line; the HTTP adapter just builds it from the JWT. Permissions are covered by the contract suite. | *next step* | `users-application/src/authz.rs` (`Requester`) |
+| 15 | **Revocable sessions**: changing the password, deactivating the account or losing a role sets `sessions_valid_after`; every authenticated request checks it (short cache) and uses the user's **current** roles, not the ones in the token. | *next step* | `SessionGuard` (`web-common`) + `app/src/session.rs` |
+| 16 | **Edge protection**: per-IP rate limit (stricter on login and public writes; IPv6 by /64), request timeout, body limit, security headers; each adapter declares its sensitive routes (`RoutePolicy`). | *next step* | `web-common/src/security.rs` |
+| 17 | **Least-privilege database user**: a `migrate` command uses the database owner (migrations, creating the app user) and exits; the server only has a user that cannot drop/alter tables, `TRUNCATE` or rewrite history tables. | *next step* | `app/src/hardening.rs` + `docker-compose.yml` |
+| 18 | **Deploy as part of the template**: hardened compose (internal network for the database, read-only containers, log rotation), Caddy with HTTPS, encrypted backups (`age`), images built by CI (amd64 + arm64) and published to GHCR; actions pinned by SHA, grouped Dependabot, dependency audit. | *next step* | `Dockerfile`, `docker-compose.yml`, `deploy/`, `.github/` |
 
 ## Why EF Core in C# (and how it does not break the architecture)
 
@@ -109,7 +114,7 @@ Next step for **zero-downtime** migration: dual-write through the outbox → bac
   the payload or purge processed messages.
 - **Outbox with multiple instances**: the current dispatcher assumes a single instance. With several,
   use `SELECT ... FOR UPDATE SKIP LOCKED` (Postgres/SQL Server) or a distributed lock, inside the adapter.
-- **Authentication**: login returns the user ID; issuing a JWT/cookie is the job of an edge adapter
-  (out of the template's scope).
+- **Authentication (C#)**: login returns the user ID; issuing a JWT/cookie is the job of an edge adapter
+  (out of scope there). The Rust template already issues a JWT; C# follows ADRs 14–18 next.
 - **One DbContext for the monolith (C#)**: simple; when a module is extracted into its own service, it
   takes its mapping along (tables are already prefixed per module: `users_*`, `infra_*`).
