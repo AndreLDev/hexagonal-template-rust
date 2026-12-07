@@ -69,11 +69,11 @@ integração gravado no **outbox na mesma transação** → despachante entrega 
 | 11 | **Erros classificados** (Validation, NotFound, Conflict, Internal); erro de driver nunca vaza. | `Result<T>` + ProblemDetails | `AppError` + Problem Details |
 | 12 | **Escolha por custo**: banco por configuração (C#) e por feature de compilação + URL (Rust — o binário só leva o driver usado). | `Database:Provider` | `--features postgres` + `DATABASE_URL` |
 | 13 | **Testes em 4 níveis**: domínio puro; aplicação real sobre cada banco (**suíte de contrato**: os mesmos testes rodam em todos os provedores); arquitetura; migração entre bancos. | xUnit v3 + NetArchTest + Testcontainers | `cargo test` + suíte genérica por macro |
-| 14 | **Autorização nos casos de uso**, nunca só no HTTP: cada caso de uso protegido confere quem pede na primeira linha; o adapter HTTP só o monta a partir do JWT. As permissões são cobertas pela suíte de contrato. | *próximo passo* | `users-application/src/authz.rs` (`Requester`) |
-| 15 | **Sessões revogáveis**: trocar a senha, desativar a conta ou perder um papel grava `sessions_valid_after`; toda requisição autenticada confere (com cache curto) e usa os papéis **atuais** do usuário, não os do token. | *próximo passo* | `SessionGuard` (`web-common`) + `app/src/session.rs` |
-| 16 | **Proteção na borda**: limite de requisições por IP (mais apertado em login e escritas públicas; IPv6 por /64), tempo máximo, limite de corpo, cabeçalhos de segurança; cada adapter declara as próprias rotas sensíveis (`RoutePolicy`). | *próximo passo* | `web-common/src/security.rs` |
-| 17 | **Usuário do banco com privilégio mínimo**: um comando `migrate` usa o dono do banco (migrations, criar o usuário da aplicação) e sai; o servidor só tem um usuário que não apaga/altera tabelas, não faz `TRUNCATE` nem reescreve tabelas de histórico. | *próximo passo* | `app/src/hardening.rs` + `docker-compose.yml` |
-| 18 | **Deploy faz parte do template**: compose endurecido (rede interna para o banco, contêineres só leitura, rotação de logs), Caddy com HTTPS, backups criptografados (`age`), imagens montadas pelo CI (amd64 + arm64) e publicadas no GHCR; actions fixadas por SHA, Dependabot agrupado, auditoria de dependências. | *próximo passo* | `Dockerfile`, `docker-compose.yml`, `deploy/`, `.github/` |
+| 14 | **Autorização nos casos de uso**, nunca só no HTTP: cada caso de uso protegido confere quem pede na primeira linha; o adapter HTTP só o monta a partir do JWT. As permissões são cobertas pela suíte de contrato. | `Requester` + `IRequesterContext` (`Application.Abstractions/Authorization.cs`) | `users-application/src/authz.rs` (`Requester`) |
+| 15 | **Sessões revogáveis**: trocar a senha, desativar a conta ou perder um papel grava `sessions_valid_after`; toda requisição autenticada confere (com cache curto) e usa os papéis **atuais** do usuário, não os do token. | `User.SessionsValidAfter` + `SessionRolesQuery` no `OnTokenValidated` do JwtBearer (`Template.Api/Security.cs`) | `SessionGuard` (`web-common`) + `app/src/session.rs` |
+| 16 | **Proteção na borda**: limite de requisições por IP (mais apertado em login e escritas públicas; IPv6 por /64), tempo máximo, limite de corpo, cabeçalhos de segurança; cada adapter declara as próprias rotas sensíveis (`RoutePolicy`). | `RateLimiter` do ASP.NET por origem + `RequestTimeouts` + limite do Kestrel (`Template.Api/Security.cs`) | `web-common/src/security.rs` |
+| 17 | **Usuário do banco com privilégio mínimo**: um comando `migrate` usa o dono do banco (migrations, criar o usuário da aplicação) e sai; o servidor só tem um usuário que não apaga/altera tabelas, não faz `TRUNCATE` nem reescreve tabelas de histórico. | `Template.Api migrate` + `PostgresHardening.cs` + `docker-compose.yml` | `app/src/hardening.rs` + `docker-compose.yml` |
+| 18 | **Deploy faz parte do template**: compose endurecido (rede interna para o banco, contêineres só leitura, rotação de logs), Caddy com HTTPS, backups criptografados (`age`), imagens montadas pelo CI (amd64 + arm64) e publicadas no GHCR; actions fixadas por SHA, Dependabot agrupado, auditoria de dependências. | `Dockerfile`, `docker-compose.yml`, `deploy/`, `.github/` | `Dockerfile`, `docker-compose.yml`, `deploy/`, `.github/` |
 
 ## Por que EF Core no C# (e como ele não fura a arquitetura)
 
@@ -113,7 +113,7 @@ Próximo passo para migração **sem parada**: dual-write via outbox → backfil
   ou expurgue mensagens processadas.
 - **Outbox com várias instâncias**: o despachante atual assume uma instância. Com várias, use
   `SELECT ... FOR UPDATE SKIP LOCKED` (Postgres/SQL Server) ou um lock distribuído, dentro do adapter.
-- **Autenticação (C#)**: o login devolve o ID do usuário; emitir JWT/cookie é responsabilidade de um adapter
-  na borda (fora do escopo lá). O template Rust já emite JWT; o C# segue as ADRs 14–18 no próximo passo.
+- **Autenticação**: o login emite um JWT (HS256, um segredo só), e a sessão é conferida a cada requisição
+  com cache de 30 s, então uma revogação leva até 30 s para valer. Para SSO/OIDC, troque o adapter da borda.
 - **Um DbContext para o monólito (C#)**: simples; ao extrair um módulo para serviço próprio, ele leva
   seu mapeamento (tabelas já são prefixadas por módulo: `users_*`, `infra_*`).
