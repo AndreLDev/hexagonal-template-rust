@@ -27,10 +27,16 @@ updates:
       actions:
         patterns: ["*"]
 
+  # Imagens base: só correções. Versão maior (Postgres 17 → 19, Debian, Caddy) é migração
+  # planejada, não atualização automática: o pg_dump do backup tem de bater com a versão do
+  # servidor do banco.
   - package-ecosystem: docker
     directories: [/, /deploy]
     schedule:
       interval: monthly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     groups:
       docker:
         patterns: ["*"]
